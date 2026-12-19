@@ -41,3 +41,27 @@ func TestSanitizeMarkdownBodyTabIndentedContainers(t *testing.T) {
 		t.Errorf("sanitized output retains leading tab indentation\n--- got ---\n%s", got)
 	}
 }
+
+func TestSanitizeMarkdownBodyMultilineNestedParenDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+		bad  string
+	}{
+		{"dangerous link nested parens", "[x](javascript:alert(1)\n)", "javascript:"},
+		{"image nested parens", "![tracker](https://evil.example/pixel(1).png\n)", "![tracker]"},
+		{"dangerous link nested parens extra line", "[x](javascript:alert(1)\nmore)", "javascript:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeMarkdownBody(tc.in)
+			if strings.Contains(got, tc.bad) {
+				t.Errorf("sanitized output contains %q\n--- got ---\n%s", tc.bad, got)
+			}
+		})
+	}
+
+	safe := SanitizeMarkdownBody("[ok](https://example.com/a(b))\nnext line")
+	if !strings.Contains(safe, "[ok](https://example.com/a(b))\nnext line") {
+		t.Errorf("complete balanced destination was altered or folded:\n%s", safe)
+	}
+}

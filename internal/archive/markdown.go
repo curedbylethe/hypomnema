@@ -414,11 +414,16 @@ func SanitizeMarkdownBody(s string) string {
 }
 
 func hasClosedLinkParen(line string) bool {
-	idx := strings.LastIndex(line, "](")
-	if idx < 0 {
-		return true
+	for i := 0; i+1 < len(line); i++ {
+		if line[i] == '\\' && i+1 < len(line) {
+			i++
+			continue
+		}
+		if line[i] == ']' && line[i+1] == '(' && findMatchingParen(line, i+1) < 0 {
+			return false
+		}
 	}
-	return strings.ContainsRune(line[idx+2:], ')')
+	return true
 }
 
 // RenderDiffHunk wraps an untrusted diff hunk inside a safely sized fenced code block.
