@@ -216,6 +216,11 @@ func (s *runState) preflight(ctx context.Context) error {
 	s.canonicalSlug = repo.FullName
 	s.visibility = MapVisibility(repo)
 	s.features = MapFeatureFlags(repo)
+	s.client.emit(ProgressEvent{
+		Family:  "repo",
+		Phase:   "preflight",
+		Message: fmt.Sprintf("resolved %s (id=%s, visibility=%s, has_issues=%t, has_pull_requests=%t)", s.canonicalSlug, s.repoID, s.visibility, s.features.HasIssues, s.features.HasPullRequests),
+	})
 
 	if s.prevSnap != nil {
 		prevOrigin := s.prevSnap.Manifest.Origin
@@ -443,6 +448,11 @@ func (s *runState) collectLabels(ctx context.Context, runStartStr string) error 
 		Stored:        len(s.labels),
 		RecoveredGaps: 0,
 	}
+	s.client.emit(ProgressEvent{
+		Family:  "labels",
+		Phase:   "done",
+		Message: fmt.Sprintf("collected %d label(s) across %d page(s)", seen, res.Pages),
+	})
 	return nil
 }
 
@@ -481,6 +491,11 @@ func (s *runState) collectMilestones(ctx context.Context, runStartStr string) er
 		Stored:        len(s.milestones),
 		RecoveredGaps: 0,
 	}
+	s.client.emit(ProgressEvent{
+		Family:  "milestones",
+		Phase:   "done",
+		Message: fmt.Sprintf("collected %d milestone(s) across %d page(s)", seen, res.Pages),
+	})
 	return nil
 }
 
@@ -535,6 +550,11 @@ func (s *runState) collectIssues(ctx context.Context, runStartStr string) (int, 
 		Stored:        len(s.issues),
 		RecoveredGaps: res.RecoveredGaps,
 	}
+	s.client.emit(ProgressEvent{
+		Family:  "issues",
+		Phase:   "done",
+		Message: fmt.Sprintf("collected %d issue/PR row(s) across %d page(s) (mode=%s, gaps=%d)", seen, res.Pages, mode, res.RecoveredGaps),
+	})
 	return res.Pages, nil
 }
 
@@ -617,6 +637,11 @@ func (s *runState) collectPullsFull(ctx context.Context, runStartStr string) err
 		Stored:        len(s.pulls),
 		RecoveredGaps: recovered,
 	}
+	s.client.emit(ProgressEvent{
+		Family:  "pulls",
+		Phase:   "done",
+		Message: fmt.Sprintf("collected %d pull request(s) across %d page(s) (recovered=%d)", seen, res.Pages, recovered),
+	})
 	return nil
 }
 
@@ -820,6 +845,11 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 		Stored:        len(s.issueComments),
 		RecoveredGaps: recovered,
 	}
+	s.client.emit(ProgressEvent{
+		Family:  "issue_comments",
+		Phase:   "done",
+		Message: fmt.Sprintf("collected %d ordinary comment(s) across %d page(s) (mode=%s, gaps=%d)", seen, res.Pages, mode, recovered),
+	})
 	return res.Pages, nil
 }
 
@@ -902,6 +932,11 @@ func (s *runState) collectReviewComments(ctx context.Context, runStartStr string
 		Stored:        len(s.reviewComments),
 		RecoveredGaps: res.RecoveredGaps,
 	}
+	s.client.emit(ProgressEvent{
+		Family:  "review_comments",
+		Phase:   "done",
+		Message: fmt.Sprintf("collected %d inline comment(s) across %d page(s) (mode=%s, gaps=%d)", seen, res.Pages, mode, res.RecoveredGaps),
+	})
 	return res.Pages, nil
 }
 
@@ -945,6 +980,11 @@ func (s *runState) ingestReviewCommentDTO(ctx context.Context, dto ReviewComment
 
 func (s *runState) runCatchUp(ctx context.Context) error {
 	since := url.QueryEscape(s.runStart.Add(-s.overlap).UTC().Format(time.RFC3339))
+	s.client.emit(ProgressEvent{
+		Family:  "catch_up",
+		Phase:   "start",
+		Message: fmt.Sprintf("running post-crawl catch-up from %s", s.runStart.Add(-s.overlap).UTC().Format(time.RFC3339)),
+	})
 	if !s.excluded["issues"] {
 		res, err := paginateUpdatedStream(ctx, s.client, s.issueStreamOptions(s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues?state=all&sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, since))))
 		if err != nil {
@@ -1233,6 +1273,11 @@ func (s *runState) postflight(ctx context.Context) error {
 		return fmt.Errorf("%w: server time moved backwards from %s to %s",
 			ErrClockAnomaly, s.runStart.Format(time.RFC3339), s.runEnd.Format(time.RFC3339))
 	}
+	s.client.emit(ProgressEvent{
+		Family:  "repo",
+		Phase:   "postflight",
+		Message: fmt.Sprintf("verified %s identity and feature flags", s.canonicalSlug),
+	})
 	return nil
 }
 
@@ -1575,7 +1620,7 @@ func (s *runState) refreshParentCommentCount(ctx context.Context, num int64, isI
 		Number   int64      `json:"number"`
 		Comments *int       `json:"comments"`
 	}
-	if err := archive.DecodeJSONStrict(body, &dto); err != nil {
+	if err := decodeValidatedJSON(body, &dto); err != nil {
 		return 0, fmt.Errorf("decode parent: %w", err)
 	}
 	if dto.Number != num {

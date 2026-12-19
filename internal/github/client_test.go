@@ -556,3 +556,42 @@ func TestPaginationCycleAndStreamSaturation(t *testing.T) {
 		t.Fatalf("expected Content-Type rejection, got %v", err)
 	}
 }
+
+func TestResponseTooLargeAbortsWithoutRetry(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-GitHub-Api-Version-Selected", PinnedAPIVersion)
+		_, _ = w.Write([]byte(`{"id":1,"full_name":"acme/widget","padding":"` + strings.Repeat("a", 128) + `"}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(ClientOptions{
+		BaseURL:            srv.URL,
+		MaxRetries:         3,
+		RetryBase:          time.Millisecond,
+		MaxResponseBodyLen: 64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = c.GetRepository(context.Background(), "acme/widget")
+	if err == nil || !errors.Is(err, errResponseTooLarge) {
+		t.Fatalf("expected errResponseTooLarge, got %v", err)
+	}
+	stats := c.Stats()
+	if hits.Load() != 1 || stats.TotalRequests != 1 || stats.Retries != 0 {
+		t.Fatalf("expected 1 request and 0 retries, got hits=%d stats=%+v", hits.Load(), stats)
+	}
+}
+
+func TestDecodeValidatedJSONRejectsTrailingToken(t *testing.T) {
+	var obj map[string]any
+	if err := decodeValidatedJSON([]byte(`{"ok":true} {"extra":1}`), &obj); !errors.Is(err, archive.ErrInvalidJSON) {
+		t.Fatalf("expected ErrInvalidJSON on trailing token, got %v", err)
+	}
+	if err := decodeValidatedJSON([]byte(`{"ok":true}`), &obj); err != nil {
+		t.Fatalf("unexpected error on valid JSON: %v", err)
+	}
+}

@@ -56,7 +56,7 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 		if pushSpecsOut, err := s.run(ctx, nil, nil, "config", "--get-all", "remote."+remote+".push"); err == nil {
 			for _, spec := range strings.Split(strings.TrimSpace(string(pushSpecsOut)), "\n") {
 				spec = strings.TrimSpace(spec)
-				if spec == "" {
+				if spec == "" || strings.HasPrefix(spec, "^") {
 					continue
 				}
 				if strings.Contains(spec, "*") || spec == ":" || strings.HasPrefix(spec, "+:") {
@@ -64,6 +64,12 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 						Remote:  remote,
 						Kind:    "wildcard_push_refspec",
 						Message: fmt.Sprintf("remote %q has broad push refspec %q that may include forge-history", remote, spec),
+					})
+				} else if strings.Contains(spec, "forge-history") {
+					risks = append(risks, PushRisk{
+						Remote:  remote,
+						Kind:    "explicit_archive_push_refspec",
+						Message: fmt.Sprintf("remote %q has explicit push refspec %q targeting forge-history", remote, spec),
 					})
 				}
 			}
@@ -101,6 +107,17 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 			})
 		}
 	}
+	for _, key := range []string{"branch.forge-history.remote", "branch.forge-history.pushRemote"} {
+		if out, err := s.run(ctx, nil, nil, "config", "--get", key); err == nil {
+			if val := strings.TrimSpace(string(out)); val != "" {
+				risks = append(risks, PushRisk{
+					Remote:  val,
+					Kind:    "archive_tracking_configured",
+					Message: fmt.Sprintf("%s=%q configures default push tracking for forge-history", key, val),
+				})
+			}
+		}
+	}
 	return risks
 }
 
@@ -119,7 +136,7 @@ func getRemoteURLs(ctx context.Context, s *Store, remote string, push bool) []st
 	if push {
 		args = append(args, "--push")
 	}
-	args = append(args, remote)
+	args = append(args, "--", remote)
 	out, err := s.run(ctx, nil, nil, args...)
 	if err != nil {
 		return nil

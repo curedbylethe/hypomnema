@@ -337,3 +337,176 @@ func TestExpectedParentOIDRemoteURLAndLoadSnapshot(t *testing.T) {
 		t.Fatal("expected error for ambiguous multiple fetch URLs")
 	}
 }
+
+func TestPushRiskHardeningAndFlagLikeRemote(t *testing.T) {
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	st, err := Open(ctx, dir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, dir, env, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	// Flag-like remote name must not be interpreted as a flag by getRemoteURLs.
+	if urls := getRemoteURLs(ctx, st, "--push", false); len(urls) != 0 {
+		t.Fatalf("expected nil/empty for flag-like remote --push, got %v", urls)
+	}
+
+	// Negative refspec must not trigger wildcard_push_refspec.
+	runGitTest(t, dir, env, "config", "--add", "remote.origin.push", "^refs/heads/forge-history")
+	for _, r := range st.InspectPushRisks(ctx) {
+		if r.Kind == "wildcard_push_refspec" {
+			t.Fatalf("negative refspec wrongly flagged as wildcard: %+v", r)
+		}
+	}
+
+	// Explicit archive push refspec and branch.forge-history tracking config must emit warnings.
+	runGitTest(t, dir, env, "config", "--add", "remote.origin.push", "refs/heads/forge-history:refs/heads/forge-history")
+	runGitTest(t, dir, env, "config", "branch.forge-history.remote", "origin")
+	runGitTest(t, dir, env, "config", "branch.forge-history.pushRemote", "origin")
+	kinds := map[string]int{}
+	for _, r := range st.InspectPushRisks(ctx) {
+		kinds[r.Kind]++
+	}
+	if kinds["explicit_archive_push_refspec"] != 1 {
+		t.Fatalf("expected explicit_archive_push_refspec warning, got %+v", kinds)
+	}
+	if kinds["archive_tracking_configured"] != 2 {
+		t.Fatalf("expected 2 archive_tracking_configured warnings, got %+v", kinds)
+	}
+}
+
+func TestWindowsEnvNormalization(t *testing.T) {
+	ctx := context.Background()
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Case-insensitive forbidden variable on Windows must fail closed.
+	if err := validateInheritedEnvForOS(ctx, []string{"git_dir=C:\\evil", "Path=C:\\Windows\\System32"}, gitBin, "windows"); !errors.Is(err, ErrHostileEnvironment) {
+		t.Fatalf("expected ErrHostileEnvironment for lowercase git_dir on windows, got %v", err)
+	}
+	// Case-insensitive allowlist preserves Windows essentials and strips secrets.
+	kept := allowlistedEnvForOS([]string{
+		"Path=C:\\Windows",
+		"UserProfile=C:\\Users\\alice",
+		"Temp=C:\\Temp",
+		"ComSpec=C:\\Windows\\System32\\cmd.exe",
+		"GITHUB_TOKEN=secret",
+		"GIT_OBJECT_DIRECTORY=C:\\evil",
+	}, "windows")
+	joined := strings.Join(kept, "\n")
+	for _, want := range []string{"Path=", "UserProfile=", "Temp=", "ComSpec="} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %s preserved on windows, got %q", want, joined)
+		}
+	}
+	for _, forbid := range []string{"GITHUB_TOKEN", "GIT_OBJECT_DIRECTORY"} {
+		if strings.Contains(joined, forbid) {
+			t.Fatalf("expected %s stripped on windows, got %q", forbid, joined)
+		}
+	}
+}
+
+func TestListItemsNumericOrderAndStatusRemotesDiverged(t *testing.T) {
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	st, err := Open(ctx, dir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap := loadFixture(t, "v1_baseline")
+	iss2 := snap.Issues[0]
+	iss2.ID = "10002"
+	iss2.Number = 2
+	iss2.Title = "Second"
+	iss10 := snap.Issues[0]
+	iss10.ID = "10010"
+	iss10.Number = 10
+	iss10.Title = "Tenth"
+	snap.Issues = []archive.Issue{iss10, iss2, snap.Issues[0]}
+	cov := snap.Manifest.Coverage["issues"]
+	cov.Stored = 3
+	snap.Manifest.Coverage["issues"] = cov
+
+	pr2 := snap.PullRequests[0]
+	pr2.ID = "20003"
+	pr2.Provider.IssueID = "30003"
+	pr2.Number = 3
+	pr2.Title = "PR Three"
+	pr2.Provider.Patch = nil
+	pr10 := snap.PullRequests[0]
+	pr10.ID = "20011"
+	pr10.Provider.IssueID = "30011"
+	pr10.Number = 11
+	pr10.Title = "PR Eleven"
+	pr10.Provider.Patch = nil
+	snap.PullRequests = []archive.PullRequest{pr10, pr2, snap.PullRequests[0]}
+	pCov := snap.Manifest.Coverage["pulls"]
+	pCov.Stored = 3
+	snap.Manifest.Coverage["pulls"] = pCov
+
+	if _, err := st.Publish(ctx, snap, PublishOptions{AcknowledgeDisclosure: true}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	items, err := st.ListItems(ctx, "")
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	wantPrefixes := []string{"issue #2 ", "issue #10 ", "issue #17 ", "pr    #3 ", "pr    #11 ", "pr    #42 "}
+	if len(items) != len(wantPrefixes) {
+		t.Fatalf("ListItems len=%d, want %d: %v", len(items), len(wantPrefixes), items)
+	}
+	for i, p := range wantPrefixes {
+		if !strings.HasPrefix(items[i], p) {
+			t.Fatalf("items[%d] = %q, want prefix %q (all=%v)", i, items[i], p, items)
+		}
+	}
+
+	// Verify Status surfaces excluded families, unconfirmed reason counts, and remotes_diverged without failing.
+	vrep, err := st.Verify(ctx, "")
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if vrep.Run == nil || vrep.ExcludedFamilies["patches"] != "metadata_only_profile" {
+		t.Fatalf("unexpected VerifyReport metadata: %+v", vrep)
+	}
+
+	divDir, divEnv := initSourceRepo(t)
+	stDiv, err := Open(ctx, divDir, OpenOptions{Env: divEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sA := cloneSnapshotWithLabelName(t, loadFixture(t, "v1_baseline"), "branch-a")
+	sB := cloneSnapshotWithLabelName(t, loadFixture(t, "v1_baseline"), "branch-b")
+	treeA, err := archive.RenderTree(sA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeB, err := archive.RenderTree(sB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsA, err := stDiv.BuildTreeIncremental(ctx, "", treeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsB, err := stDiv.BuildTreeIncremental(ctx, "", treeB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oidA := strings.TrimSpace(string(mustRunStore(t, ctx, stDiv, WithArchiveIdentity(stDiv.BaseEnv, "2026-12-19T10:00:00Z"),
+		"commit-tree", tsA.TreeOID, "-m", "root a")))
+	oidB := strings.TrimSpace(string(mustRunStore(t, ctx, stDiv, WithArchiveIdentity(stDiv.BaseEnv, "2026-12-19T10:05:00Z"),
+		"commit-tree", tsB.TreeOID, "-m", "root b")))
+	runGitTest(t, divDir, divEnv, "update-ref", "refs/remotes/origin/forge-history", oidA)
+	runGitTest(t, divDir, divEnv, "update-ref", "refs/remotes/backup/forge-history", oidB)
+
+	srep, err := stDiv.Status(ctx, "")
+	if err != nil {
+		t.Fatalf("Status on diverged remotes returned error: %v", err)
+	}
+	if srep.SyncState != "remotes_diverged" || len(srep.RemoteArchives) != 2 {
+		t.Fatalf("expected remotes_diverged with 2 candidates, got %+v", srep)
+	}
+}

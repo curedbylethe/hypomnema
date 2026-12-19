@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1315,5 +1316,94 @@ func TestAdversarialPRSchemaParityPatchPreservationAndAdditiveFields(t *testing.
 	cmd.Env = append(append([]string(nil), env...), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("token leaked into archive branch: %s", string(out))
+	}
+}
+
+func TestAdversarialConflictResolutionIDMismatchAndIssueSameSecond(t *testing.T) {
+	ctx := context.Background()
+	type rec struct {
+		ID      string `json:"id"`
+		Updated string `json:"updated"`
+		Body    string `json:"body"`
+	}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-GitHub-Api-Version-Selected", PinnedAPIVersion)
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(`[{"id":"1","updated":"2026-12-19T10:00:00Z","body":"v2"}]`))
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widget/issues/comments?page=2>; rel="next"`, srv.URL))
+		_, _ = w.Write([]byte(`[{"id":"1","updated":"2026-12-19T10:00:00Z","body":"v1"}]`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(ClientOptions{BaseURL: srv.URL, PerPage: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = paginateUpdatedStream(ctx, c, StreamOptions[rec]{
+		Family:        "issue_comments",
+		InitialURL:    srv.URL + "/repos/acme/widget/issues/comments?sort=updated&direction=asc",
+		RepoID:        "1",
+		CanonicalSlug: "acme/widget",
+		BuildWindowURL: func(time.Time) string {
+			return srv.URL + "/repos/acme/widget/issues/comments"
+		},
+		ItemID:        func(r rec) string { return r.ID },
+		ItemUpdatedAt: func(r rec) (time.Time, error) { return time.Parse(time.RFC3339, r.Updated) },
+		ItemDigest:    func(r rec) (string, error) { return canonicalDigest(r) },
+		ResolveConflict: func(context.Context, rec) (rec, bool, error) {
+			return rec{ID: "999", Updated: "2026-12-19T10:00:00Z", Body: "wrong"}, true, nil
+		},
+	})
+	if !errors.Is(err, ErrConflictingRecord) || !strings.Contains(err.Error(), "mismatched id") {
+		t.Fatalf("expected ErrConflictingRecord mismatched id, got %v", err)
+	}
+
+	// Verify collectIssues resolves a same-second update via GET /issues/{N}.
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	orig := m.issues[0]
+	dup := orig
+	dupBody := "updated-same-second"
+	dup.Body = &dupBody
+	var detailCalls atomic.Int32
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.URL.Path == "/repos/acme/widget/issues" && r.URL.Query().Get("since") == "" && r.URL.Query().Get("page") == "":
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widget/issues?page=2>; rel="next"`, m.baseURL()))
+			m.writeJSON(w, http.StatusOK, []IssueDTO{orig})
+			return true
+		case r.URL.Path == "/repos/acme/widget/issues" && r.URL.Query().Get("page") == "2":
+			m.writeJSON(w, http.StatusOK, []IssueDTO{dup})
+			return true
+		case r.URL.Path == "/repos/acme/widget/issues" && r.URL.Query().Get("since") != "":
+			m.writeJSON(w, http.StatusOK, []IssueDTO{})
+			return true
+		case r.URL.Path == "/repos/acme/widget/issues/17":
+			detailCalls.Add(1)
+			m.writeJSON(w, http.StatusOK, dup)
+			return true
+		}
+		return false
+	}
+	client, err := NewClient(ClientOptions{
+		BaseURL: m.baseURL(),
+		Now:     func() time.Time { return m.serverTime },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := CollectBaseline(ctx, client, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatalf("CollectBaseline same-second issue conflict: %v", err)
+	}
+	if detailCalls.Load() != 1 {
+		t.Fatalf("expected 1 GET /issues/17 conflict resolution call, got %d", detailCalls.Load())
+	}
+	if len(res.Snapshot.Issues) != 1 || res.Snapshot.Issues[0].Body == nil || *res.Snapshot.Issues[0].Body != dupBody {
+		t.Fatalf("expected resolved body %q, got %+v", dupBody, res.Snapshot.Issues)
 	}
 }

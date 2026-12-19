@@ -258,6 +258,10 @@ func paginateUpdatedStream[T any](ctx context.Context, c *Client, opts StreamOpt
 				return false, time.Time{}, fmt.Errorf("%w: conflict lookup for %s %s failed: %v", ErrConflictingRecord, opts.Family, id, rErr)
 			}
 			if ok {
+				rID := opts.ItemID(resolved)
+				if rID != id {
+					return false, time.Time{}, fmt.Errorf("%w: conflict lookup for %s %s returned mismatched id %q", ErrConflictingRecord, opts.Family, id, rID)
+				}
 				rUpd, uErr := opts.ItemUpdatedAt(resolved)
 				if uErr != nil {
 					return false, time.Time{}, uErr
@@ -436,7 +440,7 @@ func decodeJSONArrayPage[T any](body []byte, dst *[]T) error {
 	if len(trimmed) == 0 || trimmed[0] != '[' {
 		return fmt.Errorf("expected JSON array page, got %q", trimmed[:min(len(trimmed), 16)])
 	}
-	return archive.DecodeJSONStrict(body, dst)
+	return decodeValidatedJSON(body, dst)
 }
 
 func getArrayPage[T any](ctx context.Context, c *Client, family, rawURL string) ([]T, error) {
