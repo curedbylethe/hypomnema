@@ -92,9 +92,9 @@ Required coverage keys: `issues`, `pulls`, `issue_comments`, `reviews`, `review_
 
 Canonical JSON remains the single machine-readable source of truth. Generated Markdown files (`README.md`, `issues/<N>/README.md`, `pulls/<N>/README.md`) render **complete, deterministic, safely escaped conversation transcripts** for offline reading:
 
-- `issues/<N>/README.md`: metadata, links, unconfirmed indicator, safely rendered body, and chronological conversation transcript of every comment with canonical JSON links.
-- `pulls/<N>/README.md`: metadata (including PR ID, `provider.issue_id`, nullable `head.repo`, draft, `merged_at`, `merge_commit_sha`, patch status), chronological conversation (comments and submitted reviews with dispositions), and grouped inline review threads with anchors, safe diff hunks, `review_id`, and `in_reply_to_id` links.
-- `README.md`: untrusted-content notice, origin summary, coverage table, unconfirmed records, limitations, issue/PR index, and offline `git show`/`git grep` examples targeting `*.json`.
+- `issues/<N>/README.md`: metadata, links, unconfirmed indicator, safely rendered body, and chronological conversation transcript of every comment (including `updated` timestamp when edited) with canonical JSON links.
+- `pulls/<N>/README.md`: metadata (including PR ID, `provider.issue_id`, nullable `head.repo`, draft, `merged_at`, `merge_commit_sha`, patch status), chronological conversation (comments and submitted reviews with dispositions and `updated` timestamps when edited), and grouped inline review threads with anchors, safe diff hunks, `review_id`, `in_reply_to_id` links, `updated` timestamps, and unconfirmed indicators.
+- `README.md`: untrusted-content notice, origin summary, coverage table (including `parents_scanned/known_parents` ratio when present), unconfirmed records, limitations, labels/milestones/issues/PRs catalog indexes, and offline plain-Git inspection recipes targeting `*.json` and history logs.
 
 All archived prose is treated as untrusted input:
 

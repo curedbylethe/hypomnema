@@ -15,8 +15,8 @@ This document describes how Hypomnema stores, updates, verifies, and inspects `r
 - Requires Git 2.36 or newer.
 - Fails closed before repository discovery if any of these inherited variables is set: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`, `GIT_QUARANTINE_PATH`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE`, `GIT_REPLACE_REF_BASE`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_TEMPLATE_DIR`.
 - `GIT_EXEC_PATH` is allowed only when it matches the clean installed `git --exec-path` (supports `git forge` subcommand dispatch while rejecting redirects).
-- Child processes receive an allowlisted environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TZ`, `SYSTEMROOT`). All `GIT_*` overrides and tokens such as `GITHUB_TOKEN` are stripped.
-- All archive operations pass `--no-replace-objects --no-lazy-fetch --git-dir=<CommonDir>`.
+- Child processes receive an allowlisted environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TZ`, `SYSTEMROOT`, plus Windows essentials `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `TEMP`, `TMP`, `COMSPEC`, `WINDIR`). Env key checks are case-insensitive on Windows. All `GIT_*` overrides and tokens such as `GITHUB_TOKEN` are stripped.
+- All archive operations pass `--no-replace-objects --no-lazy-fetch --git-dir=<CommonDir>`. Output lines trim `\r\n`, and `hash-object --stdin-paths` paths are normalized with forward slashes for cross-platform compatibility.
 - Archive commits and reflog entries use explicit archive identity (`Hypomnema Archive <hypomnema-archive@localhost>`) and respect repository signing policy (never passing `--no-gpg-sign`).
 
 ## Branch ownership and origin guards
@@ -63,13 +63,17 @@ Before writing, `Publish` verifies:
 
 ## Push-risk warnings and intentional sharing
 
-`InspectPushRisks` reads effective Git config without modifying it and warns about:
+`InspectPushRisks` reads effective Git config without modifying it (passing `--` before remote names to `git remote get-url`) and warns about:
 
 - `push.default=matching`
 - `remote.<name>.mirror=true`
-- wildcard or broad `remote.<name>.push` refspecs
+- wildcard or broad positive `remote.<name>.push` refspecs (negative exclusions such as `^refs/heads/forge-history` are ignored)
+- explicit positive `remote.<name>.push` refspecs targeting `forge-history` or `refs/heads/forge-history` (`explicit_archive_push_refspec`)
+- `branch.forge-history.remote` or `branch.forge-history.pushRemote` tracking config (`archive_tracking_configured`)
 - multiple push URLs or push URLs rewritten via `pushurl`, `insteadOf`, or `pushInsteadOf` (credentials redacted)
 - existing `refs/remotes/<name>/forge-history` refs
+
+`Status` and `Verify` report integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). When multiple remote-tracking archives diverge without a local branch, `Status` reports `sync_state: "remotes_diverged"` without error so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
 
 To share the archive deliberately after reviewing the destination owner, visibility, and full archive history:
 

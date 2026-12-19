@@ -30,6 +30,10 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
 - Multi-page full runs execute a bounded catch-up pass from `run.start - overlap` before finalizing reviews. Catch-up reuses the same updated-stream pagination, truncation probes, and fail-closed checks as the main scan.
 - Per-parent comment repair recounts distinct comments after fetching `/issues/{N}/comments`, refreshes the expected count from the parent when a deficit remains, and fails closed if the deficit persists. A refresh only reduces the expected count when the point response identifies the expected parent and supplies a present nonnegative `comments` field. Explicit `--overlap-seconds 0` is recorded as `0`; an omitted flag uses the `300s` default.
 - Distinguishes permission `403` (`ErrForbidden`, never retried) from primary/secondary throttling (`429`, `X-RateLimit-Remaining: 0`, `Retry-After`, or rate-limit message). Honors reset windows and bounded exponential backoff with cancellation support and progress reporting.
+- Every successful `2xx` API response runs `archive.ValidateJSONStrict` exactly once inside `Client.getJSON`; DTO and array-page decoders reuse a single-value `json.NewDecoder` (`UseNumber()` + trailing-token check) helper (`decodeValidatedJSON`).
+- Fails closed with `ErrConflictingRecord` if stream conflict resolution returns an item whose native ID does not match the conflicting record ID.
+- `ClientOptions.MaxResponseBodyLen` configures the defensive response size cap (default `64 MiB`), which aborts without retry when exceeded.
+- Emits redacted per-phase progress events (`repo`, `labels`, `milestones`, `issues`, `pulls`, `issue_comments`, `review_comments`, `catch_up`, `reviews`, `reconcile`) on `stderr` unless `--quiet` or `--json` is set.
 
 ## Incremental sync and full reconciliation (M3)
 
