@@ -67,6 +67,30 @@ func EscapeInlineText(s string) string {
 	return b.String()
 }
 
+// formatCodeSpan renders sanitized text as a CommonMark inline code span whose
+// backtick delimiter is longer than any backtick run inside the content.
+func formatCodeSpan(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = stripControls(s, false)
+	maxRun, run := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			run++
+			if run > maxRun {
+				maxRun = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", max(1, maxRun+1))
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") || strings.TrimSpace(s) == "" {
+		return fence + " " + s + " " + fence
+	}
+	return fence + s + fence
+}
+
 func stripBackslashEscapes(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -452,7 +476,7 @@ func formatActor(a *Actor) string {
 	if a == nil {
 		return "_null (deleted or unavailable user)_"
 	}
-	return fmt.Sprintf("`%s` (id `%s`)", EscapeInlineText(a.Login), a.ID)
+	return fmt.Sprintf("%s (id %s)", formatCodeSpan(a.Login), formatCodeSpan(a.ID))
 }
 
 func formatNullableString(p *string) string {
@@ -486,20 +510,20 @@ func RenderRootREADME(s *Snapshot) []byte {
 	b.WriteString("Canonical machine-readable records live in JSON (`*.json`). Point automated search at `*.json`. Generated Markdown files provide complete, safely rendered offline conversation transcripts.\n\n")
 
 	b.WriteString("## Origin\n\n")
-	fmt.Fprintf(&b, "- Provider: `%s` (`%s`)\n", EscapeInlineText(m.Origin.Provider), EscapeInlineText(m.Origin.Instance))
-	fmt.Fprintf(&b, "- Repository ID: `%s` (owner ID: `%s`)\n", m.Origin.RepositoryID, m.Origin.OwnerID)
-	fmt.Fprintf(&b, "- Slug: `%s`\n", EscapeInlineText(m.Origin.Slug))
+	fmt.Fprintf(&b, "- Provider: %s (%s)\n", formatCodeSpan(m.Origin.Provider), formatCodeSpan(m.Origin.Instance))
+	fmt.Fprintf(&b, "- Repository ID: %s (owner ID: %s)\n", formatCodeSpan(m.Origin.RepositoryID), formatCodeSpan(m.Origin.OwnerID))
+	fmt.Fprintf(&b, "- Slug: %s\n", formatCodeSpan(m.Origin.Slug))
 	if len(m.Origin.Aliases) > 0 {
-		var escaped []string
+		var aliases []string
 		for _, al := range m.Origin.Aliases {
-			escaped = append(escaped, "`"+EscapeInlineText(al)+"`")
+			aliases = append(aliases, formatCodeSpan(al))
 		}
-		fmt.Fprintf(&b, "- Aliases: %s\n", strings.Join(escaped, ", "))
+		fmt.Fprintf(&b, "- Aliases: %s\n", strings.Join(aliases, ", "))
 	}
-	fmt.Fprintf(&b, "- Visibility: `%s`\n", m.Origin.Visibility)
-	fmt.Fprintf(&b, "- Format version: `%d` (API version `%s`)\n", m.FormatVersion, EscapeInlineText(m.APIVersion))
-	fmt.Fprintf(&b, "- Access class: `%s` (has_issues=`%t`, has_pull_requests=`%t`)\n", m.Access.Class, m.Access.Features.HasIssues, m.Access.Features.HasPullRequests)
-	fmt.Fprintf(&b, "- Latest run: `%s` from `%s` to `%s` (overlap `%ds`)\n\n", m.Run.Mode, m.Run.Start, m.Run.End, m.Run.OverlapSeconds)
+	fmt.Fprintf(&b, "- Visibility: %s\n", formatCodeSpan(m.Origin.Visibility))
+	fmt.Fprintf(&b, "- Format version: `%d` (API version %s)\n", m.FormatVersion, formatCodeSpan(m.APIVersion))
+	fmt.Fprintf(&b, "- Access class: %s (has_issues=`%t`, has_pull_requests=`%t`)\n", formatCodeSpan(m.Access.Class), m.Access.Features.HasIssues, m.Access.Features.HasPullRequests)
+	fmt.Fprintf(&b, "- Latest run: %s from %s to %s (overlap `%ds`)\n\n", formatCodeSpan(m.Run.Mode), formatCodeSpan(m.Run.Start), formatCodeSpan(m.Run.End), m.Run.OverlapSeconds)
 
 	b.WriteString("## Coverage\n\n")
 	b.WriteString("Integrity and completeness are separate properties. Valid objects do not prove that every remote historical event was visible or captured.\n\n")
@@ -509,17 +533,17 @@ func RenderRootREADME(s *Snapshot) []byte {
 		cov := m.Coverage[fam]
 		cp := "-"
 		if cov.Checkpoint != nil {
-			cp = "`" + *cov.Checkpoint + "`"
+			cp = formatCodeSpan(*cov.Checkpoint)
 		}
 		lf := "-"
 		if cov.LastFull != nil {
-			lf = "`" + *cov.LastFull + "`"
+			lf = formatCodeSpan(*cov.LastFull)
 		}
 		excl := "-"
 		if cov.ExclusionReason != nil {
 			excl = EscapeInlineText(*cov.ExclusionReason)
 		}
-		fmt.Fprintf(&b, "| `%s` | `%s` | %d | %s | %s | %d | %s |\n", fam, cov.Mode, cov.Stored, cp, lf, cov.RecoveredGaps, excl)
+		fmt.Fprintf(&b, "| `%s` | %s | %d | %s | %s | %d | %s |\n", fam, formatCodeSpan(cov.Mode), cov.Stored, cp, lf, cov.RecoveredGaps, excl)
 	}
 	b.WriteString("\n")
 
@@ -528,7 +552,7 @@ func RenderRootREADME(s *Snapshot) []byte {
 		b.WriteString("| Path | Reason | Since | Last Seen | Evidence |\n")
 		b.WriteString("| --- | --- | --- | --- | --- |\n")
 		for _, u := range m.Unconfirmed {
-			fmt.Fprintf(&b, "| [`%s`](%s) | `%s` | `%s` | `%s` | %s |\n", u.Path, u.Path, u.Reason, u.Since, u.LastSeen, EscapeInlineText(u.Evidence))
+			fmt.Fprintf(&b, "| [%s](%s) | %s | %s | %s | %s |\n", formatCodeSpan(u.Path), u.Path, formatCodeSpan(u.Reason), formatCodeSpan(u.Since), formatCodeSpan(u.LastSeen), EscapeInlineText(u.Evidence))
 		}
 		b.WriteString("\n")
 	}
@@ -536,7 +560,7 @@ func RenderRootREADME(s *Snapshot) []byte {
 	if len(m.Limitations) > 0 {
 		b.WriteString("## Limitations\n\n")
 		for _, lim := range m.Limitations {
-			fmt.Fprintf(&b, "- `%s`\n", EscapeInlineText(lim))
+			fmt.Fprintf(&b, "- %s\n", formatCodeSpan(lim))
 		}
 		b.WriteString("\n")
 	}
@@ -546,8 +570,8 @@ func RenderRootREADME(s *Snapshot) []byte {
 		b.WriteString("_None archived._\n\n")
 	} else {
 		for _, iss := range s.Issues {
-			fmt.Fprintf(&b, "- [#%d %s](issues/%d/README.md) (`%s`, [JSON](issues/%d/record.json))\n",
-				iss.Number, EscapeInlineText(iss.Title), iss.Number, iss.State, iss.Number)
+			fmt.Fprintf(&b, "- [#%d %s](issues/%d/README.md) (%s, [JSON](issues/%d/record.json))\n",
+				iss.Number, EscapeInlineText(iss.Title), iss.Number, formatCodeSpan(iss.State), iss.Number)
 		}
 		b.WriteString("\n")
 	}
@@ -564,8 +588,8 @@ func RenderRootREADME(s *Snapshot) []byte {
 			if pr.MergedAt != nil {
 				state += ", merged " + *pr.MergedAt
 			}
-			fmt.Fprintf(&b, "- [#%d %s](pulls/%d/README.md) (`%s`, [JSON](pulls/%d/record.json))\n",
-				pr.Number, EscapeInlineText(pr.Title), pr.Number, state, pr.Number)
+			fmt.Fprintf(&b, "- [#%d %s](pulls/%d/README.md) (%s, [JSON](pulls/%d/record.json))\n",
+				pr.Number, EscapeInlineText(pr.Title), pr.Number, formatCodeSpan(state), pr.Number)
 		}
 		b.WriteString("\n")
 	}
@@ -616,7 +640,7 @@ func writeLabelsAndMilestone(b *strings.Builder, labelIDs []string, milestoneID 
 	}
 	if milestoneID != nil {
 		ms := milestones[*milestoneID]
-		fmt.Fprintf(b, "- Milestone: [%s](../../milestones/%s.json) (`%s`)\n", EscapeInlineText(ms.Title), *milestoneID, ms.State)
+		fmt.Fprintf(b, "- Milestone: [%s](../../milestones/%s.json) (%s)\n", EscapeInlineText(ms.Title), *milestoneID, formatCodeSpan(ms.State))
 	} else {
 		b.WriteString("- Milestone: _null_\n")
 	}
@@ -633,13 +657,13 @@ func RenderIssueREADME(s *Snapshot, iss *Issue) []byte {
 	b.WriteString("> **Untrusted content.** Canonical JSON: [`record.json`](record.json) | [Archive index](../../README.md)\n\n")
 
 	if u, ok := unconfirmed[IssueRecordPath(iss.Number)]; ok {
-		fmt.Fprintf(&b, "> **Unconfirmed record** (`%s` since `%s`): %s\n\n", u.Reason, u.Since, EscapeInlineText(u.Evidence))
+		fmt.Fprintf(&b, "> **Unconfirmed record** (%s since %s): %s\n\n", formatCodeSpan(u.Reason), formatCodeSpan(u.Since), EscapeInlineText(u.Evidence))
 	}
 
-	fmt.Fprintf(&b, "- Native ID: `%s`\n", iss.ID)
-	fmt.Fprintf(&b, "- State: `%s` (state_reason: %s)\n", iss.State, formatNullableString(iss.StateReason))
+	fmt.Fprintf(&b, "- Native ID: %s\n", formatCodeSpan(iss.ID))
+	fmt.Fprintf(&b, "- State: %s (state_reason: %s)\n", formatCodeSpan(iss.State), formatNullableString(iss.StateReason))
 	fmt.Fprintf(&b, "- Author: %s\n", formatActor(iss.Author))
-	fmt.Fprintf(&b, "- Created: `%s` | Updated: `%s` | Closed: %s\n", iss.CreatedAt, iss.UpdatedAt, formatNullableString(iss.ClosedAt))
+	fmt.Fprintf(&b, "- Created: %s | Updated: %s | Closed: %s\n", formatCodeSpan(iss.CreatedAt), formatCodeSpan(iss.UpdatedAt), formatNullableString(iss.ClosedAt))
 	writeLabelsAndMilestone(&b, iss.LabelIDs, iss.MilestoneID, labels, milestones)
 	b.WriteString("\n## Body\n\n")
 	b.WriteString(formatBody(iss.Body))
@@ -664,10 +688,10 @@ func RenderIssueREADME(s *Snapshot, iss *Issue) []byte {
 	}
 	for _, c := range comments {
 		rel := fmt.Sprintf("comments/%s.json", c.ID)
-		fmt.Fprintf(&b, "### Comment `%s` — %s (`%s`)\n\n", c.ID, formatActor(c.Author), c.CreatedAt)
-		fmt.Fprintf(&b, "Canonical JSON: [`%s`](%s)", rel, rel)
+		fmt.Fprintf(&b, "### Comment %s — %s (%s)\n\n", formatCodeSpan(c.ID), formatActor(c.Author), formatCodeSpan(c.CreatedAt))
+		fmt.Fprintf(&b, "Canonical JSON: [%s](%s)", formatCodeSpan(rel), rel)
 		if u, ok := unconfirmed[fmt.Sprintf("issues/%d/%s", iss.Number, rel)]; ok {
-			fmt.Fprintf(&b, " | **Unconfirmed** (`%s`: %s)", u.Reason, EscapeInlineText(u.Evidence))
+			fmt.Fprintf(&b, " | **Unconfirmed** (%s: %s)", formatCodeSpan(u.Reason), EscapeInlineText(u.Evidence))
 		}
 		b.WriteString("\n\n")
 		b.WriteString(formatBody(c.Body))
@@ -694,25 +718,25 @@ func RenderPullREADME(s *Snapshot, pr *PullRequest) []byte {
 	b.WriteString("> **Untrusted content.** Canonical JSON: [`record.json`](record.json) | [Archive index](../../README.md)\n\n")
 
 	if u, ok := unconfirmed[PullRecordPath(pr.Number)]; ok {
-		fmt.Fprintf(&b, "> **Unconfirmed record** (`%s` since `%s`): %s\n\n", u.Reason, u.Since, EscapeInlineText(u.Evidence))
+		fmt.Fprintf(&b, "> **Unconfirmed record** (%s since %s): %s\n\n", formatCodeSpan(u.Reason), formatCodeSpan(u.Since), EscapeInlineText(u.Evidence))
 	}
 
-	fmt.Fprintf(&b, "- Pull Request ID: `%s` | Issue ID: `%s`\n", pr.ID, pr.Provider.IssueID)
-	fmt.Fprintf(&b, "- State: `%s` | Draft: `%t`\n", pr.State, pr.Draft)
+	fmt.Fprintf(&b, "- Pull Request ID: %s | Issue ID: %s\n", formatCodeSpan(pr.ID), formatCodeSpan(pr.Provider.IssueID))
+	fmt.Fprintf(&b, "- State: %s | Draft: `%t`\n", formatCodeSpan(pr.State), pr.Draft)
 	fmt.Fprintf(&b, "- Author: %s\n", formatActor(pr.Author))
-	fmt.Fprintf(&b, "- Created: `%s` | Updated: `%s` | Closed: %s | Merged at: %s\n",
-		pr.CreatedAt, pr.UpdatedAt, formatNullableString(pr.ClosedAt), formatNullableString(pr.MergedAt))
+	fmt.Fprintf(&b, "- Created: %s | Updated: %s | Closed: %s | Merged at: %s\n",
+		formatCodeSpan(pr.CreatedAt), formatCodeSpan(pr.UpdatedAt), formatNullableString(pr.ClosedAt), formatNullableString(pr.MergedAt))
 	fmt.Fprintf(&b, "- Merge commit SHA: %s\n", formatNullableString(pr.MergeCommitSHA))
-	fmt.Fprintf(&b, "- Base: `%s` @ `%s`\n", EscapeInlineText(pr.Base.Label), EscapeInlineText(pr.Base.SHA))
+	fmt.Fprintf(&b, "- Base: %s @ %s\n", formatCodeSpan(pr.Base.Label), formatCodeSpan(pr.Base.SHA))
 	headRepo := "_null (unavailable or deleted fork)_"
 	if pr.Head.Repo != nil {
-		headRepo = fmt.Sprintf("`%s` (id `%s`)", EscapeInlineText(pr.Head.Repo.FullName), pr.Head.Repo.ID)
+		headRepo = fmt.Sprintf("%s (id %s)", formatCodeSpan(pr.Head.Repo.FullName), formatCodeSpan(pr.Head.Repo.ID))
 	}
-	fmt.Fprintf(&b, "- Head: `%s` @ `%s` (repo: %s)\n", EscapeInlineText(pr.Head.Label), EscapeInlineText(pr.Head.SHA), headRepo)
+	fmt.Fprintf(&b, "- Head: %s @ %s (repo: %s)\n", formatCodeSpan(pr.Head.Label), formatCodeSpan(pr.Head.SHA), headRepo)
 	writeLabelsAndMilestone(&b, pr.LabelIDs, pr.MilestoneID, labels, milestones)
 	if pr.Provider.Patch != nil {
-		fmt.Fprintf(&b, "- Patch: [`change.patch`](change.patch) (`%s`, %d bytes, sha256 `%s`)\n",
-			pr.Provider.Patch.State, pr.Provider.Patch.ByteLength, pr.Provider.Patch.SHA256)
+		fmt.Fprintf(&b, "- Patch: [`change.patch`](change.patch) (%s, %d bytes, sha256 %s)\n",
+			formatCodeSpan(pr.Provider.Patch.State), pr.Provider.Patch.ByteLength, formatCodeSpan(pr.Provider.Patch.SHA256))
 	} else {
 		b.WriteString("- Patch: _not captured_\n")
 	}
@@ -759,10 +783,10 @@ func RenderPullREADME(s *Snapshot, pr *PullRequest) []byte {
 			if entry.comment != nil {
 				c := entry.comment
 				rel := fmt.Sprintf("comments/%s.json", c.ID)
-				fmt.Fprintf(&b, "### Comment `%s` — %s (`%s`)\n\n", c.ID, formatActor(c.Author), c.CreatedAt)
-				fmt.Fprintf(&b, "Canonical JSON: [`%s`](%s)", rel, rel)
+				fmt.Fprintf(&b, "### Comment %s — %s (%s)\n\n", formatCodeSpan(c.ID), formatActor(c.Author), formatCodeSpan(c.CreatedAt))
+				fmt.Fprintf(&b, "Canonical JSON: [%s](%s)", formatCodeSpan(rel), rel)
 				if u, ok := unconfirmed[fmt.Sprintf("pulls/%d/%s", pr.Number, rel)]; ok {
-					fmt.Fprintf(&b, " | **Unconfirmed** (`%s`: %s)", u.Reason, EscapeInlineText(u.Evidence))
+					fmt.Fprintf(&b, " | **Unconfirmed** (%s: %s)", formatCodeSpan(u.Reason), EscapeInlineText(u.Evidence))
 				}
 				b.WriteString("\n\n")
 				b.WriteString(formatBody(c.Body))
@@ -772,12 +796,12 @@ func RenderPullREADME(s *Snapshot, pr *PullRequest) []byte {
 				rel := fmt.Sprintf("reviews/%s.json", r.ID)
 				ts := "_null_"
 				if r.SubmittedAt != nil {
-					ts = "`" + *r.SubmittedAt + "`"
+					ts = formatCodeSpan(*r.SubmittedAt)
 				}
-				fmt.Fprintf(&b, "### Review `%s` [%s] — %s (%s)\n\n", r.ID, r.State, formatActor(r.Author), ts)
-				fmt.Fprintf(&b, "Canonical JSON: [`%s`](%s) | Commit: %s", rel, rel, formatNullableString(r.CommitID))
+				fmt.Fprintf(&b, "### Review %s [%s] — %s (%s)\n\n", formatCodeSpan(r.ID), r.State, formatActor(r.Author), ts)
+				fmt.Fprintf(&b, "Canonical JSON: [%s](%s) | Commit: %s", formatCodeSpan(rel), rel, formatNullableString(r.CommitID))
 				if u, ok := unconfirmed[fmt.Sprintf("pulls/%d/%s", pr.Number, rel)]; ok {
-					fmt.Fprintf(&b, " | **Unconfirmed** (`%s`: %s)", u.Reason, EscapeInlineText(u.Evidence))
+					fmt.Fprintf(&b, " | **Unconfirmed** (%s: %s)", formatCodeSpan(u.Reason), EscapeInlineText(u.Evidence))
 				}
 				b.WriteString("\n\n")
 				b.WriteString(formatBody(r.Body))
@@ -839,7 +863,7 @@ func RenderPullREADME(s *Snapshot, pr *PullRequest) []byte {
 
 	for _, rid := range rootIDs {
 		root := byID[rid]
-		fmt.Fprintf(&b, "### Thread `%s` — `%s`\n\n", root.ID, EscapeInlineText(root.Path))
+		fmt.Fprintf(&b, "### Thread %s — %s\n\n", formatCodeSpan(root.ID), formatCodeSpan(root.Path))
 		fmt.Fprintf(&b, "Line: %s | Original line: %s | Side: %s | Commit: %s | Original commit: %s\n\n",
 			formatNullableInt(root.Line), formatNullableInt(root.OriginalLine),
 			formatNullableString(root.Side), formatNullableString(root.CommitID), formatNullableString(root.OriginalCommitID))
@@ -849,13 +873,13 @@ func RenderPullREADME(s *Snapshot, pr *PullRequest) []byte {
 		}
 		for _, rc := range threads[rid] {
 			rel := fmt.Sprintf("review-comments/%s.json", rc.ID)
-			fmt.Fprintf(&b, "#### Inline Comment `%s` — %s (`%s`)\n\n", rc.ID, formatActor(rc.Author), rc.CreatedAt)
-			fmt.Fprintf(&b, "Canonical JSON: [`%s`](%s)", rel, rel)
+			fmt.Fprintf(&b, "#### Inline Comment %s — %s (%s)\n\n", formatCodeSpan(rc.ID), formatActor(rc.Author), formatCodeSpan(rc.CreatedAt))
+			fmt.Fprintf(&b, "Canonical JSON: [%s](%s)", formatCodeSpan(rel), rel)
 			if rc.ReviewID != nil {
-				fmt.Fprintf(&b, " | Review: [`%s`](reviews/%s.json)", *rc.ReviewID, *rc.ReviewID)
+				fmt.Fprintf(&b, " | Review: [%s](reviews/%s.json)", formatCodeSpan(*rc.ReviewID), *rc.ReviewID)
 			}
 			if rc.InReplyToID != nil {
-				fmt.Fprintf(&b, " | Reply to: [`%s`](review-comments/%s.json)", *rc.InReplyToID, *rc.InReplyToID)
+				fmt.Fprintf(&b, " | Reply to: [%s](review-comments/%s.json)", formatCodeSpan(*rc.InReplyToID), *rc.InReplyToID)
 			}
 			b.WriteString("\n\n")
 			b.WriteString(formatBody(rc.Body))

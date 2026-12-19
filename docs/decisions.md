@@ -12,7 +12,7 @@
 
 - **Decision:** Generate complete, deterministically sanitized Markdown conversation transcripts in `README.md`, `issues/<N>/README.md`, and `pulls/<N>/README.md` while keeping canonical JSON as the single machine-readable representation.
 - **Rationale and deviation:** Compact link-only navigation pages reduce tree size, but complete transcripts let readers inspect full discussions and inline threads offline using ordinary Git without opening dozens of JSON files.
-- **Safeguards:** Sanitization strips bidi/control characters, escapes HTML, neutralizes remote and reference images, neutralizes reference link definitions, strips dangerous link schemes (including multi-line links), demotes ATX headings, auto-closes unclosed fences, and expands diff-hunk fences. Automated search targets `*.json`. Verification checks generated Markdown byte-for-byte.
+- **Safeguards:** Sanitization strips bidi/control characters, escapes HTML, neutralizes remote and reference images, neutralizes reference link definitions, strips dangerous link schemes (including multi-line links), demotes ATX headings, sizes inline code-span backtick delimiters past embedded runs, auto-closes unclosed fences, and expands diff-hunk fences. Automated search targets `*.json`. Verification checks generated Markdown byte-for-byte.
 
 ## D-3: Go standard library only with embedded JSON Schema 2020-12
 
