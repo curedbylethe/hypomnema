@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -180,5 +181,61 @@ func TestStoreOriginMismatchReauthAndAdditiveFieldLoss(t *testing.T) {
 	}
 	if _, err := st.Publish(ctx, visChange, PublishOptions{AllowOwnerOrVisibilityChange: true}); err != nil {
 		t.Fatalf("expected visibility change to succeed with explicit reauthorization, got %v", err)
+	}
+}
+
+func TestLoadSubtreeMapSingleRecursiveList(t *testing.T) {
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	for _, rel := range []string{"a/f", "a/b/g"} {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitTest(t, dir, env, "add", ".")
+	runGitTest(t, dir, env, "commit", "-m", "nested dirs")
+	treeOID := runGitTest(t, dir, env, "rev-parse", "HEAD^{tree}")
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callLog := filepath.Join(t.TempDir(), "ls-tree.log")
+	wrapper := filepath.Join(t.TempDir(), "git-wrapper.sh")
+	script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"ls-tree\" ]; then\n    printf '%%s\\n' \"$*\" >> %q\n    break\n  fi\ndone\nexec %q \"$@\"\n", callLog, realGit)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(ctx, dir, OpenOptions{Env: env, GitBin: wrapper})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	parentTrees := make(map[string]map[string]TreeEntry)
+	if err := st.loadSubtreeMap(ctx, treeOID, parentTrees); err != nil {
+		t.Fatalf("loadSubtreeMap: %v", err)
+	}
+	calls, err := os.ReadFile(callLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(calls)), "\n"); len(lines) != 1 || !strings.Contains(lines[0], "ls-tree -r -t -z") {
+		t.Fatalf("expected one recursive ls-tree call, got %q", string(calls))
+	}
+	if e := parentTrees[""]["a"]; e.Name != "a" || e.Type != "tree" || e.Mode != "040000" {
+		t.Fatalf("root tree entry mismatch: %+v", e)
+	}
+	if e := parentTrees["a"]["b"]; e.Name != "b" || e.Type != "tree" {
+		t.Fatalf("nested tree entry mismatch: %+v", e)
+	}
+	if e := parentTrees["a"]["f"]; e.Name != "f" || e.Type != "blob" {
+		t.Fatalf("nested blob entry mismatch: %+v", e)
+	}
+	if e := parentTrees["a/b"]["g"]; e.Name != "g" || e.Type != "blob" {
+		t.Fatalf("deep blob entry mismatch: %+v", e)
 	}
 }

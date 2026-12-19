@@ -41,7 +41,7 @@ Before writing, `Publish` verifies:
 
 1. Validate the full `Snapshot` and render canonical files in memory before writing any Git objects.
 2. Stage blobs in an owner-private (`0700`) temporary directory with generated flat filenames and write them via one batched `git hash-object -w --no-filters --stdin-paths` call.
-3. Build trees bottom-up depth-by-depth using `git mktree -z --batch` with Git's canonical sort key (`name + "/"` for trees, `name` for blobs). Identical subtrees reuse the parent's existing tree OID directly.
+3. Build trees bottom-up depth-by-depth using `git mktree -z --batch` with Git's canonical sort key (`name + "/"` for trees, `name` for blobs). Parent trees are read in one recursive `git ls-tree -r -t -z` pass; identical subtrees reuse the parent's existing tree OID directly.
 4. Skip creating a commit when the resulting root tree OID matches the parent tree OID.
 5. Create the commit with `git commit-tree` and publish via `git update-ref --no-deref --stdin`:
    - Send `start`, wait for `start: ok`.

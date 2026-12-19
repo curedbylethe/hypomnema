@@ -201,15 +201,6 @@ type TreeEntry struct {
 	Name string
 }
 
-// ListTreeDirect lists the direct (non-recursive) entries of a tree or commit-ish.
-func (s *Store) ListTreeDirect(ctx context.Context, treeish string) ([]TreeEntry, error) {
-	out, err := s.run(ctx, nil, nil, "ls-tree", "-z", treeish)
-	if err != nil {
-		return nil, err
-	}
-	return parseLSTreeZ(out)
-}
-
 func parseLSTreeZ(raw []byte) ([]TreeEntry, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -330,7 +321,7 @@ func (s *Store) BuildTreeIncremental(ctx context.Context, parentTreeish string, 
 	// Load existing blob/tree OIDs from parent so unchanged blobs and subtrees are reused directly.
 	parentTrees := make(map[string]map[string]TreeEntry)
 	if parentTreeish != "" {
-		if err := s.loadSubtreeMap(ctx, parentTreeish, "", parentTrees); err != nil {
+		if err := s.loadSubtreeMap(ctx, parentTreeish, parentTrees); err != nil {
 			return stats, err
 		}
 	}
@@ -467,25 +458,28 @@ func (s *Store) BuildTreeIncremental(ctx context.Context, parentTreeish string, 
 	return stats, nil
 }
 
-func (s *Store) loadSubtreeMap(ctx context.Context, treeish, prefix string, out map[string]map[string]TreeEntry) error {
-	entries, err := s.ListTreeDirect(ctx, treeish)
+func (s *Store) loadSubtreeMap(ctx context.Context, treeish string, out map[string]map[string]TreeEntry) error {
+	outBytes, err := s.run(ctx, nil, nil, "ls-tree", "-r", "-t", "-z", treeish)
 	if err != nil {
 		return err
 	}
-	m := make(map[string]TreeEntry, len(entries))
-	for _, e := range entries {
-		m[e.Name] = e
-		if e.Type == "tree" {
-			childPrefix := e.Name
-			if prefix != "" {
-				childPrefix = prefix + "/" + e.Name
-			}
-			if err := s.loadSubtreeMap(ctx, e.OID, childPrefix, out); err != nil {
-				return err
-			}
-		}
+	entries, err := parseLSTreeZ(outBytes)
+	if err != nil {
+		return err
 	}
-	out[prefix] = m
+	for _, e := range entries {
+		dir := path.Dir(e.Name)
+		if dir == "." {
+			dir = ""
+		}
+		m := out[dir]
+		if m == nil {
+			m = make(map[string]TreeEntry)
+			out[dir] = m
+		}
+		e.Name = path.Base(e.Name)
+		m[e.Name] = e
+	}
 	return nil
 }
 
