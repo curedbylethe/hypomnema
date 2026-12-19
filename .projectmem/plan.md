@@ -11,12 +11,19 @@
 _Loose thoughts, not yet committed to._
 
 ## Active plans
-_What we're working toward now. Use `- [ ]` / `- [x]` checklists._
+_What we're working toward now._
 
 ## Next
-_Queued, but not started._
+- [ ] Optional PR patch acquisition (gated on base/head checks, binary/oversized guards, and retention policy)
+- [ ] Additional forge providers (only after F3 round-trip and live endpoint verification)
+- [ ] Resumable multi-window staging for very large repositories exceeding one quota window
 
 ## Someday / maybe
+- [ ] GraphQL batching if measured review fan-out justifies independent nested pagination
+- [ ] Edit history backfill and review thread resolution state
 
 ## Shipped
-_Move completed plans here so the top stays about the future._
+- [x] M0: Archive contract, v1 schemas, strict JSON codec, relational validation, and safe complete-transcript Markdown
+- [x] M1: Isolated orphan-branch Git storage engine, adversarial storage tests, and offline `git-forge` CLI
+- [x] M2: GitHub.com REST `2026-03-10` collector, source binding, read-only auth, pagination truncation recovery, rate-limit handling, and baseline archival
+- [x] M3: Incremental synchronization, independent stream checkpoints, affected-parent refresh, newly enabled family backfill, rename/transfer/permission guards, full reconciliation with retention probes, `ExpectedParentOID` optimistic parent guard, and `git forge archive`/`sync`/`sync --full`
