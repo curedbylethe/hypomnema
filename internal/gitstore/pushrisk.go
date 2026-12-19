@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+var scpCredRe = regexp.MustCompile(`^([^/@:\s]+):([^/@\s]+)@`)
 
 // PushRisk describes a configured Git push behavior that could unintentionally publish forge-history.
 type PushRisk struct {
@@ -41,7 +44,7 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 		if remote == "" {
 			continue
 		}
-		if mirrorOut, err := s.run(ctx, nil, nil, "config", "--get", "remote."+remote+".mirror"); err == nil {
+		if mirrorOut, err := s.run(ctx, nil, nil, "config", "--type=bool", "--get", "remote."+remote+".mirror"); err == nil {
 			if strings.EqualFold(strings.TrimSpace(string(mirrorOut)), "true") {
 				risks = append(risks, PushRisk{
 					Remote:  remote,
@@ -66,6 +69,7 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 			}
 		}
 
+		rawFetchURLs := getRawRemoteURLs(ctx, s, remote)
 		fetchURLs := getRemoteURLs(ctx, s, remote, false)
 		pushURLs := getRemoteURLs(ctx, s, remote, true)
 		if len(pushURLs) > 1 {
@@ -75,11 +79,17 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 				Kind:    "multiple_push_urls",
 				Message: fmt.Sprintf("remote %q resolves to %d push destinations: %s", remote, len(pushURLs), strings.Join(redacted, ", ")),
 			})
-		} else if len(pushURLs) == 1 && len(fetchURLs) == 1 && pushURLs[0] != fetchURLs[0] {
+		} else if len(pushURLs) == 1 && ((len(fetchURLs) == 1 && pushURLs[0] != fetchURLs[0]) || (len(rawFetchURLs) == 1 && pushURLs[0] != rawFetchURLs[0])) {
+			origURL := ""
+			if len(rawFetchURLs) == 1 {
+				origURL = rawFetchURLs[0]
+			} else if len(fetchURLs) == 1 {
+				origURL = fetchURLs[0]
+			}
 			risks = append(risks, PushRisk{
 				Remote:  remote,
 				Kind:    "rewritten_push_url",
-				Message: fmt.Sprintf("remote %q push URL %s differs from fetch URL %s (check pushurl/insteadOf/pushInsteadOf)", remote, redactURL(pushURLs[0]), redactURL(fetchURLs[0])),
+				Message: fmt.Sprintf("remote %q push URL %s differs from configured URL %s (check pushurl/insteadOf/pushInsteadOf)", remote, redactURL(pushURLs[0]), redactURL(origURL)),
 			})
 		}
 
@@ -132,7 +142,25 @@ func redactURLList(urls []string) []string {
 	return out
 }
 
+func getRawRemoteURLs(ctx context.Context, s *Store, remote string) []string {
+	out, err := s.run(ctx, nil, nil, "config", "--get-all", "remote."+remote+".url")
+	if err != nil {
+		return nil
+	}
+	var urls []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			urls = append(urls, line)
+		}
+	}
+	return urls
+}
+
 func redactURL(raw string) string {
+	if !strings.Contains(raw, "://") && scpCredRe.MatchString(raw) {
+		return scpCredRe.ReplaceAllString(raw, "REDACTED@")
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" {
 		return raw

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -374,6 +375,12 @@ func TestHostileInheritedEnvAndSecretStripping(t *testing.T) {
 		t.Fatalf("Open with valid GIT_EXEC_PATH failed: %v", err)
 	}
 
+	// Test duplicate GIT_EXEC_PATH rejection.
+	dupExec := append(append([]string(nil), env...), "GIT_EXEC_PATH=/tmp/evil-first", "GIT_EXEC_PATH="+execPath)
+	if _, err := Open(ctx, repoDir, OpenOptions{Env: dupExec}); !errors.Is(err, ErrHostileEnvironment) {
+		t.Fatalf("expected ErrHostileEnvironment for duplicate GIT_EXEC_PATH, got %v", err)
+	}
+
 	// Verify GITHUB_TOKEN never reaches child Git hooks.
 	hookLog := filepath.Join(t.TempDir(), "hook-env.log")
 	hookPath := filepath.Join(st.CommonDir, "hooks", "reference-transaction")
@@ -424,6 +431,13 @@ func TestHookRejectionFilesystemAndNamedConfig(t *testing.T) {
 		st, err := Open(ctx, repoDir, OpenOptions{Env: env})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if m := gitVersionRe.FindStringSubmatch(st.GitVersion); m != nil {
+			maj, _ := strconv.Atoi(m[1])
+			min, _ := strconv.Atoi(m[2])
+			if maj < 2 || (maj == 2 && min < 54) {
+				t.Skipf("named config hooks require Git >= 2.54, got %s", st.GitVersion)
+			}
 		}
 		base := loadFixture(t, "v1_baseline")
 		res1, err := st.Publish(ctx, base, PublishOptions{AcknowledgeDisclosure: true})
@@ -595,14 +609,17 @@ func TestPortabilityRemoteDiscoveryDivergenceAndPushRisks(t *testing.T) {
 		t.Fatalf("expected ErrDivergedHistory, got %v", err)
 	}
 
-	// Push-risk audit detects mirror, wildcard push refspec, push.default=matching, multiple pushurl, and pushInsteadOf.
+	// Push-risk audit detects mirror (bool "yes"), wildcard push refspec, push.default=matching,
+	// multiple pushurl, pushInsteadOf, and insteadOf, while redacting HTTP and SCP credentials.
 	runGitTest(t, repoDir, env, "config", "push.default", "matching")
-	runGitTest(t, repoDir, env, "config", "remote.origin.mirror", "true")
+	runGitTest(t, repoDir, env, "config", "remote.origin.mirror", "yes")
 	runGitTest(t, repoDir, env, "config", "--add", "remote.origin.push", "refs/heads/*:refs/heads/*")
 	runGitTest(t, repoDir, env, "config", "--add", "remote.origin.pushurl", "https://user:secret@example.com/a.git")
-	runGitTest(t, repoDir, env, "config", "--add", "remote.origin.pushurl", "https://example.com/b.git")
+	runGitTest(t, repoDir, env, "config", "--add", "remote.origin.pushurl", "git:scpsecret@example.com:org/b.git")
 	runGitTest(t, repoDir, env, "remote", "add", "mirror2", "https://orig.example/repo.git")
 	runGitTest(t, repoDir, env, "config", "url.https://alt.example/.pushInsteadOf", "https://orig.example/")
+	runGitTest(t, repoDir, env, "remote", "add", "mirror3", "https://orig3.example/repo.git")
+	runGitTest(t, repoDir, env, "config", "url.https://alt3.example/.insteadOf", "https://orig3.example/")
 
 	configBefore := fileHash(t, filepath.Join(repoDir, ".git", "config"))
 	risks := st.InspectPushRisks(ctx)
@@ -610,8 +627,12 @@ func TestPortabilityRemoteDiscoveryDivergenceAndPushRisks(t *testing.T) {
 		t.Fatalf("InspectPushRisks modified .git/config")
 	}
 	kinds := map[string]bool{}
+	rewrittenRemotes := map[string]bool{}
 	for _, r := range risks {
 		kinds[r.Kind] = true
+		if r.Kind == "rewritten_push_url" {
+			rewrittenRemotes[r.Remote] = true
+		}
 		if strings.Contains(r.Message, "secret") {
 			t.Fatalf("push risk leaked URL credential: %s", r.Message)
 		}
@@ -620,6 +641,24 @@ func TestPortabilityRemoteDiscoveryDivergenceAndPushRisks(t *testing.T) {
 		if !kinds[want] {
 			t.Errorf("expected push risk kind %q, got %+v", want, risks)
 		}
+	}
+	if !rewrittenRemotes["mirror2"] || !rewrittenRemotes["mirror3"] {
+		t.Errorf("expected rewritten_push_url for both pushInsteadOf (mirror2) and insteadOf (mirror3), got %v", rewrittenRemotes)
+	}
+
+	// Verify ResolveRefStrict does not match sub-ref prefix and Status rejects symbolic archive ref.
+	runGitTest(t, repoDir, env, "update-ref", "refs/heads/forge-history-extra", res1.TipOID)
+	if oid, ok, err := st.ResolveRefStrict(ctx, "refs/heads/forge-histor"); err != nil || ok || oid != "" {
+		t.Fatalf("ResolveRefStrict matched prefix: oid=%q ok=%t err=%v", oid, ok, err)
+	}
+	symRepo, symEnv := initSourceRepo(t)
+	runGitTest(t, symRepo, symEnv, "symbolic-ref", archive.ArchiveRef, "refs/heads/main")
+	stSym, err := Open(ctx, symRepo, OpenOptions{Env: symEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := stSym.Status(ctx, ""); !errors.Is(err, ErrSymbolicRef) || rep.HasLocal {
+		t.Fatalf("expected Status ErrSymbolicRef with HasLocal=false, got rep=%+v err=%v", rep, err)
 	}
 }
 

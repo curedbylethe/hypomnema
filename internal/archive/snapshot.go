@@ -130,6 +130,15 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 
 		switch parsed.Category {
 		case PathManifest:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "producer", "origin", "api_version", "access", "run", "coverage", "unconfirmed", "limitations", "markdown"},
+				[]string{"format_version", "producer", "origin", "api_version", "access", "run", "coverage", "unconfirmed", "limitations", "markdown"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
+			if err := validateManifestNestedRaw(raw); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			extra, err := DecodeStrict(raw, &snap.Manifest)
 			if err != nil {
 				return nil, details, fmt.Errorf("%s: %w", p, err)
@@ -150,6 +159,12 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			// Verified byte-for-byte against RenderTree below when verifyDerived is true.
 
 		case PathLabel:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "name", "description", "color", "default", "archived"},
+				[]string{"format_version", "kind", "id", "name", "color", "default", "node_id", "url"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec Label
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -163,6 +178,12 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			snap.Labels = append(snap.Labels, rec)
 
 		case PathMilestone:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "number", "title", "description", "state", "author", "created_at", "updated_at", "due_on", "closed_at"},
+				[]string{"format_version", "kind", "id", "number", "title", "state", "created_at", "updated_at", "node_id", "url"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec Milestone
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -176,6 +197,12 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			snap.Milestones = append(snap.Milestones, rec)
 
 		case PathIssueRecord:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "number", "url", "title", "body", "state", "state_reason", "author", "assignees", "label_ids", "milestone_id", "locked", "active_lock_reason", "created_at", "updated_at", "closed_at"},
+				[]string{"format_version", "kind", "id", "number", "url", "title", "state", "assignees", "label_ids", "locked", "created_at", "updated_at", "provider", "node_id"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec Issue
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -189,6 +216,15 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			snap.Issues = append(snap.Issues, rec)
 
 		case PathPullRecord:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "number", "url", "title", "body", "state", "draft", "author", "assignees", "requested_reviewers", "requested_teams", "label_ids", "milestone_id", "locked", "active_lock_reason", "created_at", "updated_at", "closed_at", "merged_at", "merge_commit_sha", "base", "head", "provider"},
+				[]string{"format_version", "kind", "id", "number", "url", "title", "state", "draft", "assignees", "requested_reviewers", "requested_teams", "label_ids", "locked", "created_at", "updated_at", "base", "head", "provider", "node_id"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
+			if err := validatePullNestedRaw(raw); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec PullRequest
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -202,6 +238,15 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			snap.PullRequests = append(snap.PullRequests, rec)
 
 		case PathIssueComment:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "url", "parent", "author", "body", "created_at", "updated_at"},
+				[]string{"format_version", "kind", "id", "url", "parent", "created_at", "updated_at", "provider", "node_id"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
+			if err := validateParentRaw(raw); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec IssueComment
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -215,6 +260,15 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			snap.IssueComments = append(snap.IssueComments, rec)
 
 		case PathPullComment:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "url", "parent", "author", "body", "created_at", "updated_at"},
+				[]string{"format_version", "kind", "id", "url", "parent", "created_at", "updated_at", "provider", "node_id"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
+			if err := validateParentRaw(raw); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec IssueComment
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -228,6 +282,15 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			snap.IssueComments = append(snap.IssueComments, rec)
 
 		case PathPullReview:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "url", "parent", "author", "body", "state", "commit_id", "submitted_at"},
+				[]string{"format_version", "kind", "id", "url", "parent", "state", "provider", "node_id"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
+			if err := validateParentRaw(raw); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec Review
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -241,6 +304,15 @@ func parseTree(files map[string][]byte, verifyDerived bool) (*Snapshot, Validati
 			snap.Reviews = append(snap.Reviews, rec)
 
 		case PathPullReviewComment:
+			if err := CheckRequiredKeys(raw,
+				[]string{"format_version", "kind", "id", "url", "parent", "review_id", "in_reply_to_id", "author", "body", "path", "diff_hunk", "commit_id", "original_commit_id", "line", "original_line", "start_line", "original_start_line", "side", "start_side", "position", "original_position", "subject_type", "created_at", "updated_at"},
+				[]string{"format_version", "kind", "id", "url", "parent", "path", "diff_hunk", "created_at", "updated_at", "provider", "node_id"},
+			); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
+			if err := validateParentRaw(raw); err != nil {
+				return nil, details, fmt.Errorf("%s: %w", p, err)
+			}
 			var rec ReviewComment
 			extra, err := DecodeStrict(raw, &rec)
 			if err != nil {
@@ -325,46 +397,120 @@ func LoadFixtureDir(dir string) (*Snapshot, error) {
 }
 
 // CheckTreeAdditivePreservation verifies that rewriting oldFiles with newFiles never drops
-// unknown additive top-level fields from any retained manifest or canonical record file.
+// unknown additive top-level or nested fields from any retained manifest or canonical record file.
 func CheckTreeAdditivePreservation(oldFiles, newFiles map[string][]byte) error {
 	for p, oldRaw := range oldFiles {
 		newRaw, ok := newFiles[p]
 		if !ok {
 			continue
 		}
-		known, ok := knownKeysForPath(p)
+		typ, ok := typeForPath(p)
 		if !ok {
 			continue
 		}
-		if err := CheckAdditivePreservation(oldRaw, newRaw, known); err != nil {
+		if err := CheckAdditivePreservationForType(oldRaw, newRaw, typ); err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
 	}
 	return nil
 }
 
-func knownKeysForPath(p string) (map[string]bool, bool) {
+func validateManifestNestedRaw(raw []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	if err := CheckRequiredKeys(top["producer"], []string{"name", "version"}, []string{"name", "version"}); err != nil {
+		return fmt.Errorf("producer: %w", err)
+	}
+	if err := CheckRequiredKeys(top["origin"], []string{"provider", "instance", "repository_id", "owner_id", "slug", "visibility"}, []string{"provider", "instance", "repository_id", "owner_id", "slug", "visibility", "aliases"}); err != nil {
+		return fmt.Errorf("origin: %w", err)
+	}
+	if err := CheckRequiredKeys(top["access"], []string{"class", "features"}, []string{"class", "features"}); err != nil {
+		return fmt.Errorf("access: %w", err)
+	}
+	var access map[string]json.RawMessage
+	if err := json.Unmarshal(top["access"], &access); err == nil {
+		if err := CheckRequiredKeys(access["features"], []string{"has_issues", "has_pull_requests"}, []string{"has_issues", "has_pull_requests"}); err != nil {
+			return fmt.Errorf("access.features: %w", err)
+		}
+	}
+	if err := CheckRequiredKeys(top["run"], []string{"mode", "start", "end", "overlap_seconds"}, []string{"mode", "start", "end", "overlap_seconds", "filters"}); err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+	var cov map[string]json.RawMessage
+	if err := json.Unmarshal(top["coverage"], &cov); err != nil {
+		return fmt.Errorf("coverage: %w", err)
+	}
+	for fam, entry := range cov {
+		if err := CheckRequiredKeys(entry, []string{"mode", "stored", "recovered_gaps"}, []string{"mode", "stored", "recovered_gaps"}); err != nil {
+			return fmt.Errorf("coverage.%s: %w", fam, err)
+		}
+	}
+	var unconf []json.RawMessage
+	if err := json.Unmarshal(top["unconfirmed"], &unconf); err != nil {
+		return fmt.Errorf("unconfirmed: %w", err)
+	}
+	for i, entry := range unconf {
+		if err := CheckRequiredKeys(entry, []string{"path", "since", "last_seen", "reason", "evidence"}, []string{"path", "since", "last_seen", "reason", "evidence"}); err != nil {
+			return fmt.Errorf("unconfirmed[%d]: %w", i, err)
+		}
+	}
+	if err := CheckRequiredKeys(top["markdown"], []string{"mode"}, []string{"mode"}); err != nil {
+		return fmt.Errorf("markdown: %w", err)
+	}
+	return nil
+}
+
+func validatePullNestedRaw(raw []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	for _, refName := range []string{"base", "head"} {
+		if err := CheckRequiredKeys(top[refName], []string{"ref", "sha", "label", "repo"}, []string{"ref", "sha", "label"}); err != nil {
+			return fmt.Errorf("%s: %w", refName, err)
+		}
+	}
+	if err := CheckRequiredKeys(top["provider"], []string{"issue_id"}, []string{"issue_id"}); err != nil {
+		return fmt.Errorf("provider: %w", err)
+	}
+	return nil
+}
+
+func validateParentRaw(raw []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	if err := CheckRequiredKeys(top["parent"], []string{"kind", "number", "id"}, []string{"kind", "number", "id"}); err != nil {
+		return fmt.Errorf("parent: %w", err)
+	}
+	return nil
+}
+
+func typeForPath(p string) (reflect.Type, bool) {
 	parsed, err := ClassifyPath(p)
 	if err != nil {
 		return nil, false
 	}
 	switch parsed.Category {
 	case PathManifest:
-		return KnownStructJSONKeys(reflect.TypeOf(Manifest{})), true
+		return reflect.TypeOf(Manifest{}), true
 	case PathLabel:
-		return KnownStructJSONKeys(reflect.TypeOf(Label{})), true
+		return reflect.TypeOf(Label{}), true
 	case PathMilestone:
-		return KnownStructJSONKeys(reflect.TypeOf(Milestone{})), true
+		return reflect.TypeOf(Milestone{}), true
 	case PathIssueRecord:
-		return KnownStructJSONKeys(reflect.TypeOf(Issue{})), true
+		return reflect.TypeOf(Issue{}), true
 	case PathPullRecord:
-		return KnownStructJSONKeys(reflect.TypeOf(PullRequest{})), true
+		return reflect.TypeOf(PullRequest{}), true
 	case PathIssueComment, PathPullComment:
-		return KnownStructJSONKeys(reflect.TypeOf(IssueComment{})), true
+		return reflect.TypeOf(IssueComment{}), true
 	case PathPullReview:
-		return KnownStructJSONKeys(reflect.TypeOf(Review{})), true
+		return reflect.TypeOf(Review{}), true
 	case PathPullReviewComment:
-		return KnownStructJSONKeys(reflect.TypeOf(ReviewComment{})), true
+		return reflect.TypeOf(ReviewComment{}), true
 	default:
 		return nil, false
 	}

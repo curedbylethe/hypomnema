@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -113,11 +114,47 @@ func TestMarkdownCompleteTranscriptAndSanitization(t *testing.T) {
 		}
 	}
 
-	// Extra sanitizer edge cases: reference images, ref defs, obfuscated scheme, bidi, backticks in diff hunk.
-	body := "![alt][ref]\n[ref]: https://evil.example/a.png\n[x](ja\tva\nscript:alert(1))\n~~~py\nprint(1)"
+	// Extra sanitizer edge cases: reference images, ref defs, obfuscated scheme, bidi, C1 CSI,
+	// HTML entity & backslash escapes, nested brackets, blockquote/list ref defs/headings, setext, diff hunk.
+	body := strings.Join([]string{
+		"![alt][ref]",
+		"[ref]: https://evil.example/a.png",
+		"[x](ja\tva\nscript:alert(1))",
+		"[e1](&#106;avascript:alert(1))",
+		"[e2](javascript&colon;alert(1))",
+		"[e3](javascript\\:alert(1))",
+		"[angle](<javascript:alert(1)>)",
+		"![tracker [1]](https://evil.example/pixel.png)",
+		"[![alt](https://evil.example/img.png)](javascript:alert(1))",
+		"> [click][evil]",
+		"> [evil]: javascript:alert(1)",
+		"> # Fake Heading",
+		"- # List Heading",
+		"Setext Title",
+		"===",
+		"ctrl:\u009b31mFAKE\u009b0m",
+		"~~~py",
+		"print(1)",
+	}, "\n")
 	san := SanitizeMarkdownBody(body)
-	if strings.Contains(san, "![alt][ref]") || strings.Contains(san, "script:alert") || !strings.HasSuffix(san, "\n~~~") {
-		t.Fatalf("unexpected sanitized output: %q", san)
+	for _, forbid := range []string{
+		"![alt][ref]",
+		"script:alert",
+		"javascript&colon;",
+		"javascript\\:",
+		"![tracker [1]]",
+		"![alt](",
+		"> # Fake Heading",
+		"- # List Heading",
+		"\n===\n",
+		"\u009b",
+	} {
+		if strings.Contains(san, forbid) {
+			t.Errorf("sanitized output contains forbidden token %q\n--- got ---\n%s", forbid, san)
+		}
+	}
+	if !strings.HasSuffix(san, "\n~~~") || !strings.Contains(san, "> #### Fake Heading") || !strings.Contains(san, "- #### List Heading") || !strings.Contains(san, "\\===") {
+		t.Fatalf("unexpected sanitized output:\n%s", san)
 	}
 	hunk := RenderDiffHunk("```danger\n+line")
 	if !strings.HasPrefix(hunk, "````diff\n") || !strings.HasSuffix(hunk, "\n````") {
@@ -181,6 +218,65 @@ func TestStrictJSONCodecAndAdditiveFields(t *testing.T) {
 	}
 	if err := CheckTreeAdditivePreservation(treeWithExtra, treeDropped); !errors.Is(err, ErrAdditiveFieldLoss) {
 		t.Fatalf("expected ErrAdditiveFieldLoss, got %v", err)
+	}
+
+	// Lone UTF-16 surrogate rejected.
+	if _, err := DecodeRawTopLevel([]byte(`{"x":"\uD800"}`)); !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("expected ErrInvalidUTF8 for lone surrogate, got %v", err)
+	}
+	// Case-insensitive collision against known field rejected.
+	var m Manifest
+	if _, err := DecodeStrict([]byte(`{"format_version":2,"FORMAT_VERSION":1}`), &m); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for wrong-case known key, got %v", err)
+	}
+	// Nested additive unknown field drop fails CheckAdditivePreservationForType while optional known fields may be omitted.
+	oldNested := []byte(`{"format_version":1,"origin":{"provider":"github","tenant_id":"t-1"},"coverage":{"issues":{"mode":"full","stored":0,"recovered_gaps":0,"checkpoint":"2026-12-18T10:00:00Z"}}}`)
+	newNestedDropped := []byte(`{"format_version":1,"origin":{"provider":"github"},"coverage":{"issues":{"mode":"full","stored":0,"recovered_gaps":0}}}`)
+	if err := CheckAdditivePreservationForType(oldNested, newNestedDropped, reflect.TypeOf(Manifest{})); !errors.Is(err, ErrAdditiveFieldLoss) {
+		t.Fatalf("expected ErrAdditiveFieldLoss for dropped nested key, got %v", err)
+	}
+	oldOptOmit := []byte(`{"format_version":1,"origin":{"provider":"github"},"coverage":{"issues":{"mode":"full","stored":0,"recovered_gaps":0,"checkpoint":"2026-12-18T10:00:00Z"}}}`)
+	newOptOmit := []byte(`{"format_version":1,"origin":{"provider":"github"},"coverage":{"issues":{"mode":"full","stored":0,"recovered_gaps":0}}}`)
+	if err := CheckAdditivePreservationForType(oldOptOmit, newOptOmit, reflect.TypeOf(Manifest{})); err != nil {
+		t.Fatalf("optional known nested field omission must be allowed, got %v", err)
+	}
+	// Nested case-insensitive collision rejected.
+	if _, err := DecodeStrict([]byte(`{"format_version":1,"origin":{"PROVIDER":"github"}}`), &m); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for nested wrong-case key, got %v", err)
+	}
+	// filters: null rejected by validateManifestNestedRaw.
+	if err := validateManifestNestedRaw([]byte(`{"producer":{"name":"h","version":"1"},"origin":{"provider":"github","instance":"github.com","repository_id":"1","owner_id":"1","slug":"a/b","visibility":"public"},"access":{"class":"fixture","features":{"has_issues":true,"has_pull_requests":true}},"run":{"mode":"full","start":"2026-12-18T10:00:00Z","end":"2026-12-18T10:00:00Z","overlap_seconds":0,"filters":null},"coverage":{},"unconfirmed":[],"limitations":[],"markdown":{"mode":"complete_transcript"}}`)); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for filters: null, got %v", err)
+	}
+	// Omitted required field, null array field, and extra/negative coverage rejected in LoadFixtureDir / Validate.
+	if err := CheckRequiredKeys([]byte(`{"format_version":1,"kind":"label","id":"1","name":"a","description":null,"color":"ffffff","default":false}`),
+		[]string{"format_version", "kind", "id", "name", "description", "color", "default", "archived"}, nil); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for omitted required key, got %v", err)
+	}
+	negSnap := *snap
+	negSnap.Manifest.Coverage = map[string]FamilyCoverage{}
+	for k, v := range snap.Manifest.Coverage {
+		negSnap.Manifest.Coverage[k] = v
+	}
+	negSnap.Manifest.Coverage["extra"] = FamilyCoverage{Mode: "bogus", Stored: -1}
+	if err := negSnap.Validate(); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for invalid extra coverage family, got %v", err)
+	}
+	negPages := -1
+	negSnap.Manifest.Coverage = map[string]FamilyCoverage{}
+	for k, v := range snap.Manifest.Coverage {
+		negSnap.Manifest.Coverage[k] = v
+	}
+	c := negSnap.Manifest.Coverage["issues"]
+	c.Pages = &negPages
+	negSnap.Manifest.Coverage["issues"] = c
+	if err := negSnap.Validate(); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for negative pages, got %v", err)
+	}
+	nilArrSnap := *snap
+	nilArrSnap.Manifest.Limitations = nil
+	if err := nilArrSnap.Validate(); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for nil limitations, got %v", err)
 	}
 }
 

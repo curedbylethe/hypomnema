@@ -4,14 +4,13 @@ import "encoding/json"
 
 // Origin identifies the forge repository bound to an archive.
 type Origin struct {
-	Provider     string                     `json:"provider"`
-	Instance     string                     `json:"instance"`
-	RepositoryID string                     `json:"repository_id"`
-	OwnerID      string                     `json:"owner_id"`
-	Slug         string                     `json:"slug"`
-	Aliases      []string                   `json:"aliases,omitempty"`
-	Visibility   string                     `json:"visibility"`
-	Extra        map[string]json.RawMessage `json:"-"`
+	Provider     string   `json:"provider"`
+	Instance     string   `json:"instance"`
+	RepositoryID string   `json:"repository_id"`
+	OwnerID      string   `json:"owner_id"`
+	Slug         string   `json:"slug"`
+	Aliases      []string `json:"aliases,omitempty"`
+	Visibility   string   `json:"visibility"`
 }
 
 // Producer identifies the tool that wrote a snapshot.
