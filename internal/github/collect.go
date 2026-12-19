@@ -784,19 +784,18 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 			if countsByParent[num] >= want {
 				continue
 			}
-			var parentDTO IssueDTO
-			_, err := s.client.getSingleDTO(ctx, "issues", s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d", num)), &parentDTO)
+			refreshed, err := s.refreshParentCommentCount(ctx, num, isIssue)
 			if err != nil {
 				return 0, fmt.Errorf("refresh expected comment count for parent #%d: %w", num, err)
 			}
 			extraPages++
 			if isIssue {
-				s.issueCommentCnt[num] = parentDTO.Comments
+				s.issueCommentCnt[num] = refreshed
 			} else {
-				s.prCommentCnt[num] = parentDTO.Comments
+				s.prCommentCnt[num] = refreshed
 			}
-			if countsByParent[num] < parentDTO.Comments {
-				return 0, fmt.Errorf("%w: issue_comments parent #%d expected %d comments, found %d after per-parent repair", ErrPaginationTruncated, num, parentDTO.Comments, countsByParent[num])
+			if countsByParent[num] < refreshed {
+				return 0, fmt.Errorf("%w: issue_comments parent #%d expected %d comments, found %d after per-parent repair", ErrPaginationTruncated, num, refreshed, countsByParent[num])
 			}
 		}
 	}
@@ -1030,7 +1029,7 @@ func (s *runState) collectReviews(ctx context.Context, runStartStr string) error
 	isFull := s.fullMode || s.needsFull["reviews"]
 	var targets []int64
 	if isFull {
-		filterObserved := s.fullMode || s.needsFull["pulls"]
+		filterObserved := (s.fullMode || s.needsFull["pulls"]) && !s.excluded["pulls"]
 		for prNum := range s.pulls {
 			if !filterObserved || s.seenPaths[archive.PullRecordPath(prNum)] {
 				targets = append(targets, prNum)
@@ -1538,7 +1537,12 @@ func (s *runState) computeSince(fam string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("invalid prior checkpoint for %s: %w", fam, err)
 	}
-	return cp.UTC().Add(-s.overlap), nil
+	since := cp.UTC().Add(-s.overlap)
+	if s.overlap == 0 {
+		// GitHub since is exclusive; explicit zero overlap must still include updates at the checkpoint boundary.
+		since = since.Add(-time.Second)
+	}
+	return since, nil
 }
 
 func (s *runState) computeSinceOpt(fam string) (*string, error) {
@@ -1553,8 +1557,51 @@ func (s *runState) computeSinceOpt(fam string) (*string, error) {
 	if err != nil {
 		return nil, err
 	}
-	fs := cp.UTC().Add(-s.overlap).Format(time.RFC3339)
+	since := cp.UTC().Add(-s.overlap)
+	if s.overlap == 0 {
+		since = since.Add(-time.Second)
+	}
+	fs := since.Format(time.RFC3339)
 	return &fs, nil
+}
+
+func (s *runState) refreshParentCommentCount(ctx context.Context, num int64, isIssue bool) (int, error) {
+	body, _, err := s.client.getJSON(ctx, "issues", s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d", num)))
+	if err != nil {
+		return 0, err
+	}
+	var dto struct {
+		ID       FlexibleID `json:"id"`
+		Number   int64      `json:"number"`
+		Comments *int       `json:"comments"`
+	}
+	if err := archive.DecodeJSONStrict(body, &dto); err != nil {
+		return 0, fmt.Errorf("decode parent: %w", err)
+	}
+	if dto.Number != num {
+		return 0, fmt.Errorf("point response identified issue #%d, expected #%d", dto.Number, num)
+	}
+	if dto.Comments == nil || *dto.Comments < 0 {
+		return 0, fmt.Errorf("point response missing nonnegative comments field")
+	}
+	expectedID := ""
+	if isIssue {
+		if iss, ok := s.issues[num]; ok {
+			expectedID = iss.ID
+		}
+	} else if pr, ok := s.pulls[num]; ok {
+		expectedID = pr.Provider.IssueID
+		if expectedID == "" {
+			expectedID = s.prIssueIDs[num]
+		}
+	}
+	if expectedID == "" {
+		return 0, fmt.Errorf("expected parent identity unavailable")
+	}
+	if dto.ID.String() != expectedID {
+		return 0, fmt.Errorf("point response id %q does not match expected parent %q", dto.ID, expectedID)
+	}
+	return *dto.Comments, nil
 }
 
 func (s *runState) prevLastFull(fam string) *string {

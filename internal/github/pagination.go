@@ -452,7 +452,8 @@ func getArrayPage[T any](ctx context.Context, c *Client, family, rawURL string) 
 }
 
 func boundaryShowsUnseen[T any](ctx context.Context, c *Client, opts StreamOptions[T], seenByID map[string]T, maxUpdated time.Time) (bool, error) {
-	nextURL := opts.BuildWindowURL(maxUpdated)
+	// GitHub's since filter is exclusive, so query one representable second before the boundary and filter equality below.
+	nextURL := opts.BuildWindowURL(maxUpdated.Add(-time.Second))
 	visited := make(map[string]bool)
 	pages := 0
 	for nextURL != "" {
