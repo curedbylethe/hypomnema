@@ -193,6 +193,32 @@ func (s *Store) IsSymbolicRef(ctx context.Context, ref string) (bool, string, er
 	return true, strings.TrimSpace(string(out)), nil
 }
 
+// RemoteURL returns the single configured fetch URL for remote without contacting the network.
+// It fails if the remote does not exist or resolves to multiple fetch URLs.
+func (s *Store) RemoteURL(ctx context.Context, remote string) (string, error) {
+	if strings.TrimSpace(remote) == "" {
+		return "", fmt.Errorf("remote name is empty")
+	}
+	out, err := s.run(ctx, nil, nil, "remote", "get-url", "--all", remote)
+	if err != nil {
+		return "", fmt.Errorf("lookup fetch URL for remote %q: %w", remote, err)
+	}
+	var urls []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			urls = append(urls, line)
+		}
+	}
+	if len(urls) == 0 {
+		return "", fmt.Errorf("remote %q has no fetch URL", remote)
+	}
+	if len(urls) > 1 {
+		return "", fmt.Errorf("remote %q has %d ambiguous fetch URLs", remote, len(urls))
+	}
+	return urls[0], nil
+}
+
 // TreeEntry describes one direct entry of a Git tree object.
 type TreeEntry struct {
 	Mode string

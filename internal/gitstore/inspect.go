@@ -18,9 +18,11 @@ type StatusReport struct {
 	HasLocal       bool                          `json:"has_local"`
 	RemoteArchives []RemoteArchiveCandidate      `json:"remote_archives,omitempty"`
 	SyncState      string                        `json:"sync_state"`
-	Origin         *archive.Origin               `json:"origin,omitempty"`
-	FormatVersion  int                           `json:"format_version,omitempty"`
-	Run            *archive.RunWindow            `json:"run,omitempty"`
+	Origin         *archive.Origin                   `json:"origin,omitempty"`
+	FormatVersion  int                               `json:"format_version,omitempty"`
+	APIVersion     string                            `json:"api_version,omitempty"`
+	Access         *archive.AccessContext            `json:"access,omitempty"`
+	Run            *archive.RunWindow                `json:"run,omitempty"`
 	Coverage       map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
 	Unconfirmed    []archive.UnconfirmedRecord   `json:"unconfirmed,omitempty"`
 	Limitations    []string                      `json:"limitations,omitempty"`
@@ -41,6 +43,9 @@ type VerifyReport struct {
 	HasAdditiveFields bool     `json:"has_additive_fields"`
 	AdditiveFiles     []string `json:"additive_files,omitempty"`
 	// Completeness / coverage details reported separately from integrity.
+	Origin           *archive.Origin                   `json:"origin,omitempty"`
+	APIVersion       string                            `json:"api_version,omitempty"`
+	Access           *archive.AccessContext            `json:"access,omitempty"`
 	RunMode          string                            `json:"run_mode,omitempty"`
 	Coverage         map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
 	UnconfirmedCount int                               `json:"unconfirmed_count"`
@@ -172,6 +177,8 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	}
 	rep.Origin = &m.Origin
 	rep.FormatVersion = m.FormatVersion
+	rep.APIVersion = m.APIVersion
+	rep.Access = &m.Access
 	rep.Run = &m.Run
 	rep.Coverage = m.Coverage
 	rep.Unconfirmed = m.Unconfirmed
@@ -252,6 +259,9 @@ func (s *Store) Verify(ctx context.Context, refOverride string) (*VerifyReport, 
 		if valErr != nil {
 			rep.IntegrityErrors = append(rep.IntegrityErrors, valErr.Error())
 		} else {
+			rep.Origin = &snap.Manifest.Origin
+			rep.APIVersion = snap.Manifest.APIVersion
+			rep.Access = &snap.Manifest.Access
 			rep.RunMode = snap.Manifest.Run.Mode
 			rep.Coverage = snap.Manifest.Coverage
 			rep.UnconfirmedCount = len(snap.Manifest.Unconfirmed)
@@ -318,4 +328,25 @@ func (s *Store) ReadFile(ctx context.Context, refOverride, archivePath string) (
 		return nil, classifyMissingOrError(err)
 	}
 	return raw, nil
+}
+
+// LoadSnapshot resolves the archive ref and returns its strictly parsed and validated snapshot.
+// When no archive exists yet, it returns (ref, "", nil, nil).
+func (s *Store) LoadSnapshot(ctx context.Context, refOverride string) (ref string, oid string, snap *archive.Snapshot, err error) {
+	ref, oid, err = s.SelectArchiveRef(ctx, refOverride)
+	if err != nil {
+		return ref, "", nil, err
+	}
+	if oid == "" {
+		return ref, "", nil, nil
+	}
+	files, err := s.ReadTreeBlobs(ctx, oid)
+	if err != nil {
+		return ref, oid, nil, err
+	}
+	snap, _, err = archive.ParseAndValidateTree(files)
+	if err != nil {
+		return ref, oid, nil, err
+	}
+	return ref, oid, snap, nil
 }

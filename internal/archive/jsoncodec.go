@@ -62,18 +62,41 @@ func encodeCanonical(v any) ([]byte, error) {
 	return out, nil
 }
 
+// ValidateJSONStrict validates UTF-8, rejects lone UTF-16 surrogate escapes,
+// rejects duplicate object keys recursively, and rejects trailing tokens.
+func ValidateJSONStrict(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return ErrInvalidUTF8
+	}
+	if err := rejectLoneSurrogates(raw); err != nil {
+		return err
+	}
+	return validateJSONSyntaxAndDupKeys(raw)
+}
+
+// DecodeJSONStrict validates raw JSON with ValidateJSONStrict (supporting arrays,
+// objects, or primitives) and decodes into dst using json.Number for numeric precision.
+func DecodeJSONStrict(raw []byte, dst any) error {
+	if err := ValidateJSONStrict(raw); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidJSON, err)
+	}
+	if tok, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("%w: trailing token %v", ErrInvalidJSON, tok)
+	}
+	return nil
+}
+
 // DecodeStrict validates UTF-8 (including rejecting lone UTF-16 surrogate escapes), rejects
 // duplicate keys at every object depth, rejects trailing tokens, rejects case-insensitive
 // collisions against known struct fields, decodes known fields into dst, and returns unknown
 // top-level raw fields.
 func DecodeStrict(raw []byte, dst any) (map[string]json.RawMessage, error) {
-	if !utf8.Valid(raw) {
-		return nil, ErrInvalidUTF8
-	}
-	if err := rejectLoneSurrogates(raw); err != nil {
-		return nil, err
-	}
-	if err := validateJSONSyntaxAndDupKeys(raw); err != nil {
+	if err := ValidateJSONStrict(raw); err != nil {
 		return nil, err
 	}
 	var top map[string]json.RawMessage
