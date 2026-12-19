@@ -39,6 +39,51 @@ func (s *runState) reconcileAbsentRecords(ctx context.Context, runStartStr strin
 		return nil
 	}
 
+	probeTotal := 0
+	if !s.excluded["issues"] {
+		for _, prev := range s.prevSnap.Issues {
+			if !s.seenPaths[archive.IssueRecordPath(prev.Number)] {
+				probeTotal++
+			}
+		}
+	}
+	if !s.excluded["pulls"] {
+		for _, prev := range s.prevSnap.PullRequests {
+			if !s.seenPaths[archive.PullRecordPath(prev.Number)] {
+				probeTotal++
+			}
+		}
+	}
+	if !s.excluded["issue_comments"] {
+		for _, prev := range s.prevSnap.IssueComments {
+			if p, err := archive.IssueCommentPath(prev.Parent.Kind, prev.Parent.Number, prev.ID); err == nil && !s.seenPaths[p] {
+				probeTotal++
+			}
+		}
+	}
+	if !s.excluded["reviews"] {
+		for _, prev := range s.prevSnap.Reviews {
+			if !s.seenPaths[archive.PullReviewPath(prev.Parent.Number, prev.ID)] {
+				probeTotal++
+			}
+		}
+	}
+	if !s.excluded["review_comments"] {
+		for _, prev := range s.prevSnap.ReviewComments {
+			if !s.seenPaths[archive.PullReviewCommentPath(prev.Parent.Number, prev.ID)] {
+				probeTotal++
+			}
+		}
+	}
+	if probeTotal > 0 {
+		s.client.emit(ProgressEvent{
+			Family:  "reconcile",
+			Phase:   "probe",
+			Message: fmt.Sprintf("probing %d record(s) absent from full scan", probeTotal),
+			Total:   probeTotal,
+		})
+	}
+
 	if !s.excluded["issues"] {
 		for _, prev := range s.prevSnap.Issues {
 			p := archive.IssueRecordPath(prev.Number)

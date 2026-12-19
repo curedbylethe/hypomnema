@@ -2,6 +2,7 @@ package gitstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -23,11 +24,13 @@ type StatusReport struct {
 	APIVersion     string                            `json:"api_version,omitempty"`
 	Access         *archive.AccessContext            `json:"access,omitempty"`
 	Run            *archive.RunWindow                `json:"run,omitempty"`
-	Coverage       map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
-	Unconfirmed    []archive.UnconfirmedRecord   `json:"unconfirmed,omitempty"`
-	Limitations    []string                      `json:"limitations,omitempty"`
-	ActiveHooks    []string                      `json:"active_hooks,omitempty"`
-	PushRisks      []PushRisk                    `json:"push_risks,omitempty"`
+	Coverage            map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
+	ExcludedFamilies    map[string]string                 `json:"excluded_families,omitempty"`
+	Unconfirmed         []archive.UnconfirmedRecord       `json:"unconfirmed,omitempty"`
+	UnconfirmedByReason map[string]int                    `json:"unconfirmed_by_reason,omitempty"`
+	Limitations         []string                          `json:"limitations,omitempty"`
+	ActiveHooks         []string                          `json:"active_hooks,omitempty"`
+	PushRisks           []PushRisk                        `json:"push_risks,omitempty"`
 }
 
 // VerifyReport separates cryptographic/structural integrity from coverage/completeness limits.
@@ -43,13 +46,38 @@ type VerifyReport struct {
 	HasAdditiveFields bool     `json:"has_additive_fields"`
 	AdditiveFiles     []string `json:"additive_files,omitempty"`
 	// Completeness / coverage details reported separately from integrity.
-	Origin           *archive.Origin                   `json:"origin,omitempty"`
-	APIVersion       string                            `json:"api_version,omitempty"`
-	Access           *archive.AccessContext            `json:"access,omitempty"`
-	RunMode          string                            `json:"run_mode,omitempty"`
-	Coverage         map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
-	UnconfirmedCount int                               `json:"unconfirmed_count"`
-	Limitations      []string                          `json:"limitations,omitempty"`
+	Origin              *archive.Origin                   `json:"origin,omitempty"`
+	APIVersion          string                            `json:"api_version,omitempty"`
+	Access              *archive.AccessContext            `json:"access,omitempty"`
+	Run                 *archive.RunWindow                `json:"run,omitempty"`
+	RunMode             string                            `json:"run_mode,omitempty"`
+	Coverage            map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
+	ExcludedFamilies    map[string]string                 `json:"excluded_families,omitempty"`
+	UnconfirmedCount    int                               `json:"unconfirmed_count"`
+	UnconfirmedByReason map[string]int                    `json:"unconfirmed_by_reason,omitempty"`
+	Limitations         []string                          `json:"limitations,omitempty"`
+}
+
+func summarizeCoverageMeta(coverage map[string]archive.FamilyCoverage, unconfirmed []archive.UnconfirmedRecord) (excluded map[string]string, byReason map[string]int) {
+	for fam, cov := range coverage {
+		if cov.Mode == "excluded" {
+			if excluded == nil {
+				excluded = make(map[string]string)
+			}
+			reason := "excluded"
+			if cov.ExclusionReason != nil && *cov.ExclusionReason != "" {
+				reason = *cov.ExclusionReason
+			}
+			excluded[fam] = reason
+		}
+	}
+	for _, u := range unconfirmed {
+		if byReason == nil {
+			byReason = make(map[string]int)
+		}
+		byReason[u.Reason]++
+	}
+	return excluded, byReason
 }
 
 // SelectArchiveRef resolves the ref to inspect: explicit refOverride if given, else local
@@ -164,6 +192,10 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 
 	ref, oid, err := s.SelectArchiveRef(ctx, refOverride)
 	if err != nil {
+		if refOverride == "" && !hasLocal && len(remotes) > 1 && errors.Is(err, ErrDivergedHistory) {
+			rep.SyncState = "remotes_diverged"
+			return rep, nil
+		}
 		return rep, err
 	}
 	rep.TargetRef = ref
@@ -182,6 +214,7 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	rep.Run = &m.Run
 	rep.Coverage = m.Coverage
 	rep.Unconfirmed = m.Unconfirmed
+	rep.ExcludedFamilies, rep.UnconfirmedByReason = summarizeCoverageMeta(m.Coverage, m.Unconfirmed)
 	rep.Limitations = m.Limitations
 	return rep, nil
 }
@@ -262,9 +295,11 @@ func (s *Store) Verify(ctx context.Context, refOverride string) (*VerifyReport, 
 			rep.Origin = &snap.Manifest.Origin
 			rep.APIVersion = snap.Manifest.APIVersion
 			rep.Access = &snap.Manifest.Access
+			rep.Run = &snap.Manifest.Run
 			rep.RunMode = snap.Manifest.Run.Mode
 			rep.Coverage = snap.Manifest.Coverage
 			rep.UnconfirmedCount = len(snap.Manifest.Unconfirmed)
+			rep.ExcludedFamilies, rep.UnconfirmedByReason = summarizeCoverageMeta(snap.Manifest.Coverage, snap.Manifest.Unconfirmed)
 			rep.Limitations = snap.Manifest.Limitations
 		}
 	}
@@ -296,18 +331,22 @@ func (s *Store) ListItems(ctx context.Context, refOverride string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
-	for _, iss := range snap.Issues {
+	issues := append([]archive.Issue(nil), snap.Issues...)
+	sort.Slice(issues, func(i, j int) bool { return issues[i].Number < issues[j].Number })
+	pulls := append([]archive.PullRequest(nil), snap.PullRequests...)
+	sort.Slice(pulls, func(i, j int) bool { return pulls[i].Number < pulls[j].Number })
+
+	lines := make([]string, 0, len(issues)+len(pulls))
+	for _, iss := range issues {
 		lines = append(lines, fmt.Sprintf("issue #%d [%s] %s", iss.Number, iss.State, iss.Title))
 	}
-	for _, pr := range snap.PullRequests {
+	for _, pr := range pulls {
 		state := pr.State
 		if pr.MergedAt != nil {
 			state = "merged"
 		}
 		lines = append(lines, fmt.Sprintf("pr    #%d [%s] %s", pr.Number, state, pr.Title))
 	}
-	sort.Strings(lines)
 	return lines, nil
 }
 
