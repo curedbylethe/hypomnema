@@ -1407,3 +1407,112 @@ func TestAdversarialConflictResolutionIDMismatchAndIssueSameSecond(t *testing.T)
 		t.Fatalf("expected resolved body %q, got %+v", dupBody, res.Snapshot.Issues)
 	}
 }
+
+func TestAdversarialStaleCommentCounterTimelineCorroboration(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	m.issues[0].Comments = 6
+	m.issues[1].Comments = 0
+	m.issueCmts = nil
+
+	hasLim := func(s *archive.Snapshot, want string) bool {
+		for _, l := range s.Manifest.Limitations {
+			if l == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// (a) Stale counter corroborated by empty non-capped /comments and /timeline succeeds with explicit limitation.
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/17/timeline" {
+			m.writeJSON(w, http.StatusOK, []map[string]any{{"event": "closed"}})
+			return true
+		}
+		return false
+	}
+	c, err := NewClient(ClientOptions{BaseURL: m.baseURL(), PerPage: 10, Now: func() time.Time { return m.serverTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRes, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatalf("expected stale counter corroborated by timeline to succeed, got %v", err)
+	}
+	if !hasLim(baseRes.Snapshot, "provider_comment_count_discrepancy") {
+		t.Fatalf("expected provider_comment_count_discrepancy limitation, got %v", baseRes.Snapshot.Manifest.Limitations)
+	}
+
+	// Limitation carries across incremental sync and clears on a clean full sync.
+	m.serverTime = m.serverTime.Add(5 * time.Minute)
+	incRes, err := Sync(ctx, c, baseRes.Snapshot, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatalf("incremental sync: %v", err)
+	}
+	if !hasLim(incRes.Snapshot, "provider_comment_count_discrepancy") {
+		t.Fatalf("expected limitation carried across incremental sync, got %v", incRes.Snapshot.Manifest.Limitations)
+	}
+	m.issues[0].Comments = 0
+	m.serverTime = m.serverTime.Add(5 * time.Minute)
+	cleanFull, err := Sync(ctx, c, incRes.Snapshot, RunOptions{RepoSlug: "acme/widget", Full: true})
+	if err != nil {
+		t.Fatalf("clean full sync: %v", err)
+	}
+	if hasLim(cleanFull.Snapshot, "provider_comment_count_discrepancy") {
+		t.Fatalf("expected limitation cleared on clean full sync, got %v", cleanFull.Snapshot.Manifest.Limitations)
+	}
+
+	// (b) Missing comment exposed on /timeline fails closed with ErrPaginationTruncated.
+	m.issues[0].Comments = 1
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/17/timeline" {
+			m.writeJSON(w, http.StatusOK, []map[string]any{{"event": "commented", "id": 99999}})
+			return true
+		}
+		return false
+	}
+	if _, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrPaginationTruncated) {
+		t.Fatalf("expected ErrPaginationTruncated when timeline exposes missing comment, got %v", err)
+	}
+
+	// (c) Capped terminal /timeline page fails closed with ErrPaginationTruncated.
+	cSmall, err := NewClient(ClientOptions{BaseURL: m.baseURL(), PerPage: 2, Now: func() time.Time { return m.serverTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/17/timeline" {
+			m.writeJSON(w, http.StatusOK, []map[string]any{{"event": "labeled"}, {"event": "closed"}})
+			return true
+		}
+		return false
+	}
+	if _, err := CollectBaseline(ctx, cSmall, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrPaginationTruncated) {
+		t.Fatalf("expected ErrPaginationTruncated on capped timeline page, got %v", err)
+	}
+
+	// (c2) Capped terminal /issues/{N}/comments page fails closed even if /timeline is empty.
+	body := "c"
+	m.issues[0].Comments = 3
+	two := []IssueCommentDTO{
+		{ID: "1", URL: m.baseURL() + "/repos/acme/widget/issues/comments/1", HTMLURL: "https://github.com/acme/widget/issues/17#issuecomment-1", IssueURL: m.baseURL() + "/repos/acme/widget/issues/17", User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, Body: &body, CreatedAt: "2026-12-18T10:00:00Z", UpdatedAt: "2026-12-18T10:00:00Z"},
+		{ID: "2", URL: m.baseURL() + "/repos/acme/widget/issues/comments/2", HTMLURL: "https://github.com/acme/widget/issues/17#issuecomment-2", IssueURL: m.baseURL() + "/repos/acme/widget/issues/17", User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, Body: &body, CreatedAt: "2026-12-18T10:01:00Z", UpdatedAt: "2026-12-18T10:01:00Z"},
+	}
+	m.issueCmts = two
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/17/comments" {
+			m.writeJSON(w, http.StatusOK, two)
+			return true
+		}
+		if r.URL.Path == "/repos/acme/widget/issues/17/timeline" {
+			m.writeJSON(w, http.StatusOK, []map[string]any{{"event": "closed"}})
+			return true
+		}
+		return false
+	}
+	if _, err := CollectBaseline(ctx, cSmall, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrPaginationTruncated) {
+		t.Fatalf("expected ErrPaginationTruncated on capped per-parent comments page, got %v", err)
+	}
+}

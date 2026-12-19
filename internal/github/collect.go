@@ -96,8 +96,9 @@ type runState struct {
 	prCommentCnt     map[int64]int
 	affectedPRs      map[int64]bool
 	pendingReviewIDs map[string]bool
-	coverage         map[string]archive.FamilyCoverage
-	reconciliation   ReconciliationSummary
+	coverage                map[string]archive.FamilyCoverage
+	reconciliation          ReconciliationSummary
+	commentCountDiscrepancy bool
 }
 
 // CollectBaseline performs a full initial archive capture into a validated Snapshot.
@@ -773,6 +774,7 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 	seenSet := make(map[int64]bool)
 	extraPages := 0
 	var repairedParents []int64
+	repairLastPageLen := make(map[int64]int)
 	for _, num := range shortParents {
 		if seenSet[num] {
 			continue
@@ -788,6 +790,7 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 			return 0, pErr
 		}
 		extraPages += pRes.Pages
+		repairLastPageLen[num] = pRes.LastPageLen
 		for _, dto := range pRes.Items {
 			id := dto.ID.String()
 			_, existed := s.issueComments[id]
@@ -820,7 +823,20 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 				s.prCommentCnt[num] = refreshed
 			}
 			if countsByParent[num] < refreshed {
-				return 0, fmt.Errorf("%w: issue_comments parent #%d expected %d comments, found %d after per-parent repair", ErrPaginationTruncated, num, refreshed, countsByParent[num])
+				if repairLastPageLen[num] >= s.client.perPage {
+					return 0, fmt.Errorf("%w: issue_comments parent #%d expected %d comments, found %d after capped per-parent repair", ErrPaginationTruncated, num, refreshed, countsByParent[num])
+				}
+				tPages, tErr := s.corroborateCommentDeficitViaTimeline(ctx, num, isIssue)
+				extraPages += tPages
+				if tErr != nil {
+					return 0, fmt.Errorf("%w: issue_comments parent #%d expected %d comments, found %d after per-parent repair (%v)", ErrPaginationTruncated, num, refreshed, countsByParent[num], tErr)
+				}
+				s.commentCountDiscrepancy = true
+				s.client.emit(ProgressEvent{
+					Family:  "issue_comments",
+					Phase:   "discrepancy",
+					Message: fmt.Sprintf("parent #%d reported %d comment(s), but /comments and /timeline both expose %d", num, refreshed, countsByParent[num]),
+				})
 			}
 		}
 	}
@@ -1304,6 +1320,18 @@ func (s *runState) buildSnapshot() (*archive.Snapshot, error) {
 	if rc, ok := s.coverage["reviews"]; ok && rc.Mode == "affected_parents" && ptrVal(rc.ParentsScanned) < ptrVal(rc.KnownParents) {
 		limitations = append(limitations, "partial_review_coverage_since_last_full")
 	}
+	carryDiscrepancy := false
+	if !s.fullMode && s.prevSnap != nil {
+		for _, l := range s.prevSnap.Manifest.Limitations {
+			if l == "provider_comment_count_discrepancy" {
+				carryDiscrepancy = true
+				break
+			}
+		}
+	}
+	if s.commentCountDiscrepancy || carryDiscrepancy {
+		limitations = append(limitations, "provider_comment_count_discrepancy")
+	}
 	sort.Strings(limitations)
 
 	unconf := make([]archive.UnconfirmedRecord, 0, len(s.unconfirmed))
@@ -1647,6 +1675,46 @@ func (s *runState) refreshParentCommentCount(ctx context.Context, num int64, isI
 		return 0, fmt.Errorf("point response id %q does not match expected parent %q", dto.ID, expectedID)
 	}
 	return *dto.Comments, nil
+}
+
+type timelineEventDTO struct {
+	Event string     `json:"event"`
+	ID    FlexibleID `json:"id"`
+}
+
+func (s *runState) corroborateCommentDeficitViaTimeline(ctx context.Context, num int64, isIssue bool) (int, error) {
+	u := s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d/timeline?per_page=%d", num, s.client.perPage))
+	res, err := paginateSimple[timelineEventDTO](ctx, s.client, "issue_comments", u, s.repoID, s.canonicalSlug, s.aliases)
+	if err != nil {
+		return res.Pages, fmt.Errorf("timeline check failed: %w", err)
+	}
+	if res.LastPageLen >= s.client.perPage {
+		return res.Pages, fmt.Errorf("timeline terminal page was full (%d items)", res.LastPageLen)
+	}
+	parentKind := archive.KindPullRequest
+	if isIssue {
+		parentKind = archive.KindIssue
+	}
+	for _, ev := range res.Items {
+		if ev.Event != "commented" {
+			continue
+		}
+		id := ev.ID.String()
+		if err := archive.ValidateNativeID(id); err != nil {
+			return res.Pages, fmt.Errorf("timeline commented event missing valid id: %w", err)
+		}
+		c, ok := s.issueComments[id]
+		if !ok || c.Parent.Number != num {
+			return res.Pages, fmt.Errorf("timeline exposes missing comment id %s for parent #%d", id, num)
+		}
+		if s.fullMode {
+			p, pErr := archive.IssueCommentPath(parentKind, num, id)
+			if pErr != nil || !s.seenPaths[p] {
+				return res.Pages, fmt.Errorf("timeline exposes unseen comment id %s for parent #%d", id, num)
+			}
+		}
+	}
+	return res.Pages, nil
 }
 
 func (s *runState) prevLastFull(fam string) *string {
