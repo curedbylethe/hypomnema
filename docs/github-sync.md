@@ -7,7 +7,7 @@ This document describes how Hypomnema collects GitHub.com REST metadata into `re
 - Pins every request to `X-GitHub-Api-Version: 2026-03-10` and `Accept: application/vnd.github+json`. Fails closed if `X-GitHub-Api-Version-Selected` differs from `2026-03-10` or if `X-GitHub-SSO` signals partial results.
 - Production CLI requests always target `https://api.github.com` with no flag or environment override.
 - Source resolution checks `--remote` or `--repo` (mutually exclusive), defaulting to `origin` (or the prior manifest slug when `origin` is absent during sync). Supported remote URLs: HTTPS, `ssh://git@github.com`, and SCP `git@github.com:owner/repo[.git]`.
-- When `--repo` differs from `origin` (and is not an alias recorded in the manifest), collection stops unless `--allow-source-mismatch` is passed.
+- When `--repo` differs from `origin` (and is not an alias recorded in the manifest), collection stops unless `--allow-source-mismatch` is passed. Origin lookup or parsing failures such as multiple fetch URLs also stop unless `--allow-source-mismatch` is passed; an absent `origin` still permits explicit `--repo` selection.
 - Read-only tokens load from `--token-file`, else `HYPOMNEMA_GITHUB_TOKEN`, `GITHUB_TOKEN`, or `GH_TOKEN`. Missing credentials use anonymous access. Tokens are scrubbed from diagnostics, never sent to Git subprocesses, and never forwarded on redirects (`CheckRedirect` returns `http.ErrUseLastResponse`).
 
 ## Record collection (M2)
@@ -24,10 +24,11 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
 ## Pagination, truncation recovery, and rate limits
 
 - Follows server `Link` `rel="next"` headers verbatim (supporting `/repositories/<id>/...`, `/repos/<slug>/...`, aliases, and cursor query parameters such as `after=`), enforcing same-origin scope, traversal rejection, and cycle detection.
-- Detects truncated or capped `updated`-ascending streams on HTTP `422`, terminal full pages without `Link rel="next"`, or page-count thresholds (`300`). Probes newest activity via `sort=updated&direction=desc&per_page=1`.
+- Requires JSON array pages for every list and descending-probe response; `null` or object bodies fail closed. Detects truncated or capped `updated`-ascending streams on HTTP `422`, terminal full pages without `Link rel="next"`, or page-count thresholds (`300`). Probes newest activity via `sort=updated&direction=desc&per_page=1`, then verifies all records sharing the boundary timestamp because descending ties are unordered; ambiguous full verification pages fail closed with `ErrSaturatedTimestamp`.
 - Recovers confirmed tails with overlapping intra-run `since` windows (`maxUpdatedAt - 5s`), kept strictly separate from the durable `run.start` checkpoint. Deduplicates by native ID, resolves same-timestamp conflicts via point lookup, and rejects timestamp regressions.
 - Fails closed with `ErrSaturatedTimestamp` if a continuation window makes no timestamp or ID progress. Hypomnema never advances `since` by `+1s` to escape an equal-timestamp bucket.
-- Multi-page full runs execute a bounded catch-up pass from `run.start - overlap` before finalizing reviews.
+- Multi-page full runs execute a bounded catch-up pass from `run.start - overlap` before finalizing reviews. Catch-up reuses the same updated-stream pagination, truncation probes, and fail-closed checks as the main scan.
+- Per-parent comment repair recounts distinct comments after fetching `/issues/{N}/comments`, refreshes the expected count from the parent when a deficit remains, and fails closed if the deficit persists. Explicit `--overlap-seconds 0` is recorded as `0`; an omitted flag uses the `300s` default.
 - Distinguishes permission `403` (`ErrForbidden`, never retried) from primary/secondary throttling (`429`, `X-RateLimit-Remaining: 0`, `Retry-After`, or rate-limit message). Honors reset windows and bounded exponential backoff with cancellation support and progress reporting.
 
 ## Incremental sync and full reconciliation (M3)
@@ -35,7 +36,7 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
 - **Independent checkpoints:** Each family tracks its own `mode`, `from`, `checkpoint`, `last_full`, `pages`, `seen`, `stored`, and `recovered_gaps`. Incremental runs advance stream checkpoints to server-derived `run.start` (never completion time or max observed timestamp) and query from `checkpoint - overlap_seconds` (default `300s`).
 - **Quiet delta cost:** Two repository checks, labels, milestones, and three single-page streams require roughly 7 API calls when nothing changed.
 - **Affected-parent refresh:** Incremental sync unions PR numbers from `/issues`, `/issues/comments`, and `/pulls/comments` deltas, hydrates those PRs via `GET /pulls/{N}`, and scans their reviews. Untouched PR reviews remain honestly marked `mode: "affected_parents"` with limitation `partial_review_coverage_since_last_full`.
-- **Full reconciliation (`git forge sync --full`):** Revisits all PR reviews (capturing review edits/dismissals that do not bump parent timestamps) and probes every previously archived record absent from the full scan:
+- **Full reconciliation (`git forge sync --full`):** Revisits all PR reviews for PRs observed in the current full scan (capturing review edits/dismissals that do not bump parent timestamps; absent archived PRs are routed through `probePull`, which scans reviews on recovery) and probes every previously archived record absent from the full scan:
   - Issue `410 Gone` (with `has_issues=true`, confirmed repository read access, and a deletion response message) records `unconfirmed` with reason `provider_deleted_410` while retaining prior bytes. Generic `410` or `410` when Issues are disabled records `probe_unavailable` and cannot suppress `ErrFeatureDisabled`.
   - Issue/PR `301 Moved Permanently` records `unconfirmed` with reason `transferred` and redacted destination provenance without importing the destination repository.
   - `404 Not Found` (or `410` on non-issue endpoints) records `probe_unavailable`.
@@ -49,7 +50,7 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
   - Same-`repository_id` slug rename records the previous slug in `origin.aliases`.
   - `owner_id` or `visibility` change pauses for `--allow-owner-change`.
   - Same slug with a different `repository_id` hard-stops (`ErrOriginMismatch`).
-  - Feature-flag flip (`has_issues` or `has_pull_requests` `true -> false`) promotes to full reconciliation and fails closed (`ErrFeatureDisabled`) if records vanish without confirmed deletion or transfer.
+  - Feature-flag flip (`has_issues` or `has_pull_requests` `true -> false`) promotes to full reconciliation and fails closed (`ErrFeatureDisabled`) if records vanish without confirmed deletion or transfer. `false -> true` enablement backfills the affected families, and any preflight/postflight feature-flag difference aborts with `ErrFeatureFlagsChanged` so the next run observes the transition.
 - **Optimistic concurrency:** `archive` pins `ExpectedParentOID = ""` and `sync` pins the loaded commit OID before network collection, so any concurrent writer advancing `refs/heads/forge-history` mid-crawl causes publication to fail closed with `ErrConcurrentModification`.
 
 ## Remaining limitations

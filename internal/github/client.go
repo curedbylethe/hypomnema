@@ -35,6 +35,7 @@ var (
 	ErrSaturatedTimestamp  = errors.New("github updated_at bucket saturated with no safe advance")
 	ErrConflictingRecord   = errors.New("github returned conflicting versions for the same record id")
 	ErrFeatureDisabled     = errors.New("github repository feature disabled while previously archived records vanished")
+	ErrFeatureFlagsChanged = errors.New("github repository feature flags changed mid-run")
 )
 
 const (
