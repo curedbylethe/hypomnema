@@ -98,11 +98,16 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 		return fmt.Errorf("%w: conflicting namespace refs under %s/", ErrUnrelatedBranch, archive.ArchiveRef)
 	}
 
-	// Check current GitDir HEAD (covers bare repos and unborn HEAD).
+	// Check both CommonDir HEAD (bare/main repo) and GitDir HEAD (linked worktree unborn HEAD).
 	if sym, headTarget, err := s.IsSymbolicRef(ctx, "HEAD"); err != nil {
 		return err
 	} else if sym && headTarget == archive.ArchiveRef {
 		return fmt.Errorf("%w: repository HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
+	}
+	if s.GitDir != s.CommonDir {
+		if out, wtErr := s.runWithWorktree(ctx, s.GitDir, "symbolic-ref", "-q", "HEAD"); wtErr == nil && strings.TrimSpace(string(out)) == archive.ArchiveRef {
+			return fmt.Errorf("%w: worktree HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
+		}
 	}
 
 	// Inspect every linked worktree via porcelain output and per-worktree HEAD lookup.
@@ -166,20 +171,25 @@ func (s *Store) VerifyAncestryChain(ctx context.Context, tipOID string) (rootOID
 		}
 	}
 
-	// Ensure archive history does not share ancestry with source HEAD (if HEAD resolves to a commit).
-	if headOID, err := s.resolveCommitOID(ctx, "HEAD"); err == nil && headOID != "" {
-		// Skip overlap check only if HEAD itself points to the archive ref (already rejected by CheckBranchOwnership).
-		if headOID == tipOID {
-			return "", 0, fmt.Errorf("%w: archive tip equals source HEAD %s", ErrUnrelatedBranch, headOID)
-		}
-		// Reject if HEAD is an ancestor of archive tip or shares a merge-base.
-		mbOut, mbErr := s.run(ctx, nil, nil, "merge-base", tipOID, headOID)
-		if mbErr == nil && strings.TrimSpace(string(mbOut)) != "" {
-			return "", 0, fmt.Errorf("%w: archive shares ancestry with source HEAD at %s", ErrUnrelatedBranch, strings.TrimSpace(string(mbOut)))
-		}
-		var exitErr *exec.ExitError
-		if mbErr != nil && !(errors.As(mbErr, &exitErr) && exitErr.ExitCode() == 1) {
-			return "", 0, mbErr
+	// Ensure archive history does not share ancestry with source HEAD (if HEAD resolves to a commit
+	// and is not itself the archive branch, which allows read-only Verify on archive-only checkouts).
+	headIsArchive := false
+	if sym, target, symErr := s.IsSymbolicRef(ctx, "HEAD"); symErr == nil && sym && target == archive.ArchiveRef {
+		headIsArchive = true
+	}
+	if !headIsArchive {
+		if headOID, err := s.resolveCommitOID(ctx, "HEAD"); err == nil && headOID != "" {
+			if headOID == tipOID {
+				return "", 0, fmt.Errorf("%w: archive tip equals source HEAD %s", ErrUnrelatedBranch, headOID)
+			}
+			mbOut, mbErr := s.run(ctx, nil, nil, "merge-base", tipOID, headOID)
+			if mbErr == nil && strings.TrimSpace(string(mbOut)) != "" {
+				return "", 0, fmt.Errorf("%w: archive shares ancestry with source HEAD at %s", ErrUnrelatedBranch, strings.TrimSpace(string(mbOut)))
+			}
+			var exitErr *exec.ExitError
+			if mbErr != nil && !(errors.As(mbErr, &exitErr) && exitErr.ExitCode() == 1) {
+				return "", 0, mbErr
+			}
 		}
 	}
 	return rootOID, commitCount, nil

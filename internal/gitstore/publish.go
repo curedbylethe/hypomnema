@@ -247,11 +247,11 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 	readAck := func(want string) error {
 		line, readErr := reader.ReadString('\n')
 		if readErr != nil {
-			return fmt.Errorf("missing %q ack: %w (stderr: %s)", want, readErr, strings.TrimSpace(stderr.String()))
+			return fmt.Errorf("missing %q ack: %w", want, readErr)
 		}
 		got := strings.TrimSpace(line)
 		if got != want {
-			return fmt.Errorf("expected %q, got %q (stderr: %s)", want, got, strings.TrimSpace(stderr.String()))
+			return fmt.Errorf("expected %q, got %q", want, got)
 		}
 		return nil
 	}
@@ -303,7 +303,9 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 	}
 
 	if _, err := io.WriteString(stdin, "commit\n"); err != nil {
-		return s.recoverAfterLostAck(ctx, newOID, err)
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		return s.recoverAfterLostAck(ctx, newOID, classifyRefTxError(err, stderr.String()))
 	}
 	commitAckErr := readAck("commit: ok")
 	_ = stdin.Close()
