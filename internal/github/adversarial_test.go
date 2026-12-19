@@ -572,12 +572,13 @@ func TestAdversarialPermissionReductionSSOAndFeatureDisable(t *testing.T) {
 		t.Fatalf("expected ErrAccessDowngraded, got %v", err)
 	}
 
-	// 5. Feature flag flip true -> false hiding issues fails closed.
+	// 5. Feature flag flip true -> false hiding issues fails closed (even when GET /issues/17 returns HTTP 410).
 	m.serverTime = m.serverTime.Add(5 * time.Minute)
 	m.repo.HasIssues = false
-	m.issues = m.issues[1:] // hide issue #17 without 410/301
+	m.deletedIss[17] = true
+	m.issues = m.issues[1:] // hide issue #17
 	if _, err := Sync(ctx, c, prev, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrFeatureDisabled) {
-		t.Fatalf("expected ErrFeatureDisabled, got %v", err)
+		t.Fatalf("expected ErrFeatureDisabled even with 410 when has_issues flipped false, got %v", err)
 	}
 
 	after := captureRepoSnapshot(t, dir, env)

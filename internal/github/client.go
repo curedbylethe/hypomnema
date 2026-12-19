@@ -426,6 +426,9 @@ func (c *Client) getJSON(ctx context.Context, family, rawURL string) ([]byte, Re
 			if ctx.Err() != nil {
 				return nil, meta, ctx.Err()
 			}
+			if errors.Is(readErr, errResponseTooLarge) {
+				return nil, meta, fmt.Errorf("read %s response failed: %v", family, readErr)
+			}
 			if retryAttempts >= c.maxRetries {
 				return nil, meta, fmt.Errorf("read %s response failed: %s", family, RedactToken(readErr.Error(), c.token))
 			}
@@ -506,13 +509,15 @@ func (c *Client) getJSON(ctx context.Context, family, rawURL string) ([]byte, Re
 	}
 }
 
+var errResponseTooLarge = errors.New("response body exceeded size limit")
+
 func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response body exceeded %d byte limit", limit)
+		return nil, fmt.Errorf("%w (%d bytes)", errResponseTooLarge, limit)
 	}
 	return data, nil
 }
@@ -606,6 +611,9 @@ func (c *Client) validateRepoRedirect(loc string) (string, error) {
 	}
 	if !c.matchesBaseOrigin(u) {
 		return "", fmt.Errorf("%w: repository redirect escaped origin to %s://%s", ErrPaginationScope, u.Scheme, u.Host)
+	}
+	if err := hasUnsafeURLParts(u, loc); err != nil {
+		return "", err
 	}
 	if !strings.HasPrefix(u.Path, "/repos/") && !strings.HasPrefix(u.Path, "/repositories/") {
 		return "", fmt.Errorf("%w: repository redirect escaped /repos scope: %s", ErrPaginationScope, u.Path)

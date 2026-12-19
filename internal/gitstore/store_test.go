@@ -329,6 +329,9 @@ func TestExpectedParentOIDRemoteURLAndLoadSnapshot(t *testing.T) {
 	if _, err := st.RemoteURL(ctx, "missing"); err == nil {
 		t.Fatal("expected error for missing remote")
 	}
+	if _, err := st.RemoteURL(ctx, "--push"); err == nil {
+		t.Fatal("expected flag-like remote name to fail closed")
+	}
 	runGitTest(t, dir, env, "config", "--add", "remote.origin.url", "https://github.com/acme/other.git")
 	if _, err := st.RemoteURL(ctx, "origin"); err == nil {
 		t.Fatal("expected error for ambiguous multiple fetch URLs")

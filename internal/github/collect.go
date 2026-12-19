@@ -503,8 +503,16 @@ func (s *runState) collectIssues(ctx context.Context, runStartStr string) (int, 
 		_, err := s.client.getSingleDTO(ctx, "issues", s.client.repoURL(s.canonicalSlug, "/issues?state=all&sort=updated&direction=desc&per_page=1"), &page)
 		return page, err
 	}
-	resolveConflict := func(ctx context.Context, id string) (IssueDTO, bool, error) {
-		return IssueDTO{}, false, nil
+	resolveConflict := func(ctx context.Context, item IssueDTO) (IssueDTO, bool, error) {
+		var dto IssueDTO
+		_, err := s.client.getSingleDTO(ctx, "issues", s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d", item.Number)), &dto)
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrGone) {
+			return IssueDTO{}, false, nil
+		}
+		if err != nil {
+			return IssueDTO{}, false, err
+		}
+		return dto, true, nil
 	}
 
 	res, err := paginateUpdatedStream(ctx, s.client, StreamOptions[IssueDTO]{
@@ -728,9 +736,9 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 		_, err := s.client.getSingleDTO(ctx, "issue_comments", s.client.repoURL(s.canonicalSlug, "/issues/comments?sort=updated&direction=desc&per_page=1"), &page)
 		return page, err
 	}
-	resolveConflict := func(ctx context.Context, id string) (IssueCommentDTO, bool, error) {
+	resolveConflict := func(ctx context.Context, item IssueCommentDTO) (IssueCommentDTO, bool, error) {
 		var dto IssueCommentDTO
-		_, err := s.client.getSingleDTO(ctx, "issue_comments", s.client.repoURL(s.canonicalSlug, "/issues/comments/"+id), &dto)
+		_, err := s.client.getSingleDTO(ctx, "issue_comments", s.client.repoURL(s.canonicalSlug, "/issues/comments/"+item.ID.String()), &dto)
 		if errors.Is(err, ErrNotFound) {
 			return IssueCommentDTO{}, false, nil
 		}
@@ -894,9 +902,9 @@ func (s *runState) collectReviewComments(ctx context.Context, runStartStr string
 		_, err := s.client.getSingleDTO(ctx, "review_comments", s.client.repoURL(s.canonicalSlug, "/pulls/comments?sort=updated&direction=desc&per_page=1"), &page)
 		return page, err
 	}
-	resolveConflict := func(ctx context.Context, id string) (ReviewCommentDTO, bool, error) {
+	resolveConflict := func(ctx context.Context, item ReviewCommentDTO) (ReviewCommentDTO, bool, error) {
 		var dto ReviewCommentDTO
-		_, err := s.client.getSingleDTO(ctx, "review_comments", s.client.repoURL(s.canonicalSlug, "/pulls/comments/"+id), &dto)
+		_, err := s.client.getSingleDTO(ctx, "review_comments", s.client.repoURL(s.canonicalSlug, "/pulls/comments/"+item.ID.String()), &dto)
 		if errors.Is(err, ErrNotFound) {
 			return ReviewCommentDTO{}, false, nil
 		}

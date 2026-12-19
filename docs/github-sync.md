@@ -36,7 +36,7 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
 - **Quiet delta cost:** Two repository checks, labels, milestones, and three single-page streams require roughly 7 API calls when nothing changed.
 - **Affected-parent refresh:** Incremental sync unions PR numbers from `/issues`, `/issues/comments`, and `/pulls/comments` deltas, hydrates those PRs via `GET /pulls/{N}`, and scans their reviews. Untouched PR reviews remain honestly marked `mode: "affected_parents"` with limitation `partial_review_coverage_since_last_full`.
 - **Full reconciliation (`git forge sync --full`):** Revisits all PR reviews (capturing review edits/dismissals that do not bump parent timestamps) and probes every previously archived record absent from the full scan:
-  - Issue `410 Gone` (with confirmed repository read access) records `unconfirmed` with reason `provider_deleted_410` while retaining prior bytes.
+  - Issue `410 Gone` (with `has_issues=true`, confirmed repository read access, and a deletion response message) records `unconfirmed` with reason `provider_deleted_410` while retaining prior bytes. Generic `410` or `410` when Issues are disabled records `probe_unavailable` and cannot suppress `ErrFeatureDisabled`.
   - Issue/PR `301 Moved Permanently` records `unconfirmed` with reason `transferred` and redacted destination provenance without importing the destination repository.
   - `404 Not Found` (or `410` on non-issue endpoints) records `probe_unavailable`.
   - Absent labels (no by-ID lookup endpoint) record `absent_in_full_scan`.

@@ -195,6 +195,7 @@ func TestLinkHeaderAndScopeValidation(t *testing.T) {
 		"https://api.github.com/repos/other/repo/issues",
 		"https://api.github.com/repositories/99/issues",
 		"https://api.github.com/repos/acme/widget/../other/issues",
+		"https://api.github.com/repos/acme/widget/%2e%2e/other/issues",
 		"https://user@api.github.com/repos/acme/widget/issues",
 	}
 	for _, u := range badURLs {
@@ -261,6 +262,9 @@ func TestClientAuthHeadersRateLimitsAndErrors(t *testing.T) {
 				return
 			}
 			w.Header().Set("Location", "https://evil.example/foreign")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case 9: // same-origin traversal redirect must be rejected
+			w.Header().Set("Location", "/repos/acme/widget/%2e%2e/%2e%2e/user")
 			w.WriteHeader(http.StatusMovedPermanently)
 		case 8: // invalid JSON duplicate key rejected
 			_, _ = w.Write([]byte(`{"id":1,"id":2}`))
@@ -347,6 +351,12 @@ func TestClientAuthHeadersRateLimitsAndErrors(t *testing.T) {
 	mode.Store(7)
 	if _, _, err := newClient(recSleep).GetRepository(ctx, "acme/widget"); !errors.Is(err, ErrPaginationScope) {
 		t.Fatalf("expected ErrPaginationScope on foreign redirect, got %v", err)
+	}
+
+	// 9. Same-origin percent-encoded traversal redirect rejected before following.
+	mode.Store(9)
+	if _, _, err := newClient(recSleep).GetRepository(ctx, "acme/widget"); !errors.Is(err, ErrPaginationScope) {
+		t.Fatalf("expected ErrPaginationScope on traversal redirect, got %v", err)
 	}
 
 	// 8. Duplicate key JSON rejected strictly.
@@ -457,6 +467,14 @@ func TestPaginationCycleAndStreamSaturation(t *testing.T) {
 			}
 			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widget/labels?page=2>; rel="next"`, srv.URL))
 			_, _ = w.Write([]byte(`[{"id":"1","updated":"2026-12-19T10:00:00Z"}]`))
+		case 5: // Empty page 1 + Link next + HTTP 422 fails closed in paginateUpdatedStream
+			if r.URL.Query().Get("page") == "2" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"pagination limit"}`))
+				return
+			}
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widget/issues/comments?page=2>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte(`[]`))
 		}
 	}))
 	defer srv.Close()
@@ -475,6 +493,21 @@ func TestPaginationCycleAndStreamSaturation(t *testing.T) {
 	mode.Store(4)
 	if _, err := paginateSimple[rec](ctx, c, "labels", srv.URL+"/repos/acme/widget/labels?page=1", "1", "acme/widget", nil); !errors.Is(err, ErrPaginationTruncated) {
 		t.Fatalf("expected ErrPaginationTruncated on 422 after page 1, got %v", err)
+	}
+
+	mode.Store(5)
+	_, err = paginateUpdatedStream(ctx, c, StreamOptions[rec]{
+		Family:         "issue_comments",
+		InitialURL:     srv.URL + "/repos/acme/widget/issues/comments?sort=updated&direction=asc",
+		RepoID:         "1",
+		CanonicalSlug:  "acme/widget",
+		BuildWindowURL: func(time.Time) string { return srv.URL + "/repos/acme/widget/issues/comments" },
+		ItemID:         func(r rec) string { return r.ID },
+		ItemUpdatedAt:  func(r rec) (time.Time, error) { return time.Parse(time.RFC3339, r.Updated) },
+		ItemDigest:     func(r rec) (string, error) { return canonicalDigest(r) },
+	})
+	if !errors.Is(err, ErrPaginationTruncated) {
+		t.Fatalf("expected ErrPaginationTruncated on empty page + next + 422, got %v", err)
 	}
 
 	mode.Store(2)
