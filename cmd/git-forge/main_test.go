@@ -215,8 +215,8 @@ func TestCLIArchiveSyncFullAndGuards(t *testing.T) {
 				"id": 9001, "number": 17, "url": srv.URL + "/repos/" + slug + "/issues/17",
 				"html_url": "https://github.com/" + slug + "/issues/17",
 				"title":    "Issue 17", "body": body, "state": "open",
-				"user":       map[string]any{"id": 1, "login": "alice", "type": "User"},
-				"assignees":  []any{}, "labels": []any{}, "locked": false,
+				"user":      map[string]any{"id": 1, "login": "alice", "type": "User"},
+				"assignees": []any{}, "labels": []any{}, "locked": false,
 				"created_at": "2026-12-18T10:00:00Z", "updated_at": "2026-12-18T10:00:00Z", "comments": 1,
 			}})
 		case strings.HasSuffix(p, "/pulls/comments"):
@@ -302,6 +302,17 @@ func TestCLIArchiveSyncFullAndGuards(t *testing.T) {
 	}
 	if code, out, _ := invoke("status", "--repo-dir", repoDir); code != 0 || !strings.Contains(out, "git forge sync --full") {
 		t.Fatalf("expected freshness hint in status, code=%d stdout=%s", code, out)
+	}
+
+	// Explicit --overlap-seconds 0 is honored in the manifest instead of falling back to 300.
+	mu.Lock()
+	serverTime = serverTime.Add(time.Minute)
+	mu.Unlock()
+	if code, out, errOut := invoke("sync", "--repo-dir", repoDir, "--overlap-seconds", "0", "--json"); code != 0 || !strings.Contains(out, `"command": "sync"`) {
+		t.Fatalf("zero-overlap sync failed: code=%d stdout=%s stderr=%s", code, out, errOut)
+	}
+	if code, out, _ := invoke("inspect", "--repo-dir", repoDir, "file", "manifest.json"); code != 0 || !strings.Contains(out, `"overlap_seconds": 0`) {
+		t.Fatalf("expected overlap_seconds 0 in manifest, code=%d stdout=%s", code, out)
 	}
 
 	// Failed sync (403 on issues) preserves prior tip.
