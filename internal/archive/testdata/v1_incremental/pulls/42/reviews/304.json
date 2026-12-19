@@ -1,0 +1,21 @@
+{
+  "format_version": 1,
+  "kind": "review",
+  "id": "304",
+  "node_id": "PRR_kwDOA2",
+  "url": "https://github.com/acme/widget/pull/42#pullrequestreview-304",
+  "parent": {
+    "kind": "pull_request",
+    "number": 42,
+    "id": "1409001234567890123"
+  },
+  "author": {
+    "id": "1001",
+    "login": "alice",
+    "type": "User"
+  },
+  "body": "Please guard the channel close.",
+  "state": "CHANGES_REQUESTED",
+  "commit_id": "cccccccccccccccccccccccccccccccccccccccc",
+  "submitted_at": "2026-12-13T09:00:00Z"
+}

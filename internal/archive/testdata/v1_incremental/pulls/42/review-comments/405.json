@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "kind": "review_comment",
+  "id": "405",
+  "node_id": "PRRC_kwDOA2",
+  "url": "https://github.com/acme/widget/pull/42#discussion_r405",
+  "parent": {
+    "kind": "pull_request",
+    "number": 42,
+    "id": "1409001234567890123"
+  },
+  "review_id": "304",
+  "in_reply_to_id": "404",
+  "author": {
+    "id": "1002",
+    "login": "bob",
+    "type": "User"
+  },
+  "body": "Done in the latest push.",
+  "path": "queue/worker.go",
+  "diff_hunk": "@@ -40,3 +40,4 @@\n+close(q.done)",
+  "commit_id": "cccccccccccccccccccccccccccccccccccccccc",
+  "original_commit_id": "dddddddddddddddddddddddddddddddddddddddd",
+  "line": null,
+  "original_line": 42,
+  "start_line": null,
+  "original_start_line": null,
+  "side": "RIGHT",
+  "start_side": null,
+  "position": null,
+  "original_position": 4,
+  "subject_type": "line",
+  "created_at": "2026-12-13T10:00:00Z",
+  "updated_at": "2026-12-13T10:00:00Z"
+}

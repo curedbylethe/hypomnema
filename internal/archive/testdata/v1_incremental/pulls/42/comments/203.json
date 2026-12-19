@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "kind": "issue_comment",
+  "id": "203",
+  "node_id": "IC_kwDOA3",
+  "url": "https://github.com/acme/widget/pull/42#issuecomment-203",
+  "parent": {
+    "kind": "pull_request",
+    "number": 42,
+    "id": "1409001234567890123"
+  },
+  "author": {
+    "id": "1003",
+    "login": "carol",
+    "type": "User"
+  },
+  "body": "Verified merged fix in staging.",
+  "created_at": "2026-12-19T09:50:00Z",
+  "updated_at": "2026-12-19T09:50:00Z"
+}
