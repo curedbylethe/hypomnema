@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	refDefRe  = regexp.MustCompile(`^([ ]{0,3})\[([^\]]+)\]:(\s*)(.*)$`)
+	refDefRe  = regexp.MustCompile(`^([ ]{0,3})\[((?:\\.|[^\]\\])+)\]:(\s*)(.*)$`)
 	atxHeadRe = regexp.MustCompile(`^([ ]{0,3})(#{1,6})([ \t]+.*|[ \t]*)$`)
 	setextRe  = regexp.MustCompile(`^[ ]{0,3}(=+|-+)[ \t]*$`)
 	listPfxRe = regexp.MustCompile(`^([ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)`)
@@ -219,27 +219,57 @@ func scanImagesAndLinks(line string) string {
 
 func splitContainerPrefixes(line string) (prefix, rest string) {
 	rest = line
+	col := 0
 	for {
-		// Consume optional blockquote marker(s).
+		// Expand leading tabs relative to current column mod 4 per CommonMark §2.2.
+		if strings.HasPrefix(rest, "\t") {
+			spaces := 4 - (col % 4)
+			rest = strings.Repeat(" ", spaces) + rest[1:]
+		}
 		trimmed := strings.TrimLeft(rest, " ")
 		if len(rest)-len(trimmed) <= 3 && strings.HasPrefix(trimmed, ">") {
-			consume := (len(rest) - len(trimmed)) + 1
-			if consume < len(rest) && rest[consume] == ' ' {
-				consume++
-			}
+			lead := len(rest) - len(trimmed)
+			col += lead + 1
+			consume := lead + 1
 			prefix += rest[:consume]
 			rest = rest[consume:]
+			// Optional single space or 1 space expanded from a tab immediately after '>'.
+			if strings.HasPrefix(rest, "\t") {
+				spaces := 4 - (col % 4)
+				rest = strings.Repeat(" ", spaces) + rest[1:]
+			}
+			if strings.HasPrefix(rest, " ") {
+				prefix += " "
+				rest = rest[1:]
+				col++
+			}
 			continue
 		}
-		// Consume optional list marker.
 		if m := listPfxRe.FindStringSubmatch(rest); m != nil {
 			prefix += m[1]
 			rest = rest[len(m[1]):]
+			col += len(m[1])
 			continue
 		}
 		break
 	}
 	return prefix, rest
+}
+
+func hasUnclosedBracket(line string) bool {
+	depth := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == '\\' && i+1 < len(line) {
+			i++
+			continue
+		}
+		if line[i] == '[' {
+			depth++
+		} else if line[i] == ']' && depth > 0 {
+			depth--
+		}
+	}
+	return depth > 0
 }
 
 func parseFenceOpen(line string) (char byte, count int, ok bool) {
@@ -315,8 +345,11 @@ func SanitizeMarkdownBody(s string) string {
 			continue
 		}
 
-		// Fold multi-line link/image destinations inside "](" ... ")" so schemes split across lines are stripped.
-		for strings.Contains(line, "](") && !hasClosedLinkParen(line) && i+1 < len(lines) {
+		// Fold multi-line bracket labels and multi-line link/image destinations inside "](" ... ")".
+		for i+1 < len(lines) && (hasUnclosedBracket(line) || (strings.Contains(line, "](") && !hasClosedLinkParen(line))) {
+			if strings.TrimSpace(lines[i+1]) == "" {
+				break
+			}
 			if _, _, isFence := parseFenceOpen(lines[i+1]); isFence {
 				break
 			}

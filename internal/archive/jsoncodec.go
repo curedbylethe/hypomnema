@@ -85,17 +85,15 @@ func DecodeStrict(raw []byte, dst any) (map[string]json.RawMessage, error) {
 	}
 
 	known := KnownStructJSONKeys(reflect.TypeOf(dst))
-	knownLower := make(map[string]string, len(known))
-	for k := range known {
-		knownLower[strings.ToLower(k)] = k
-	}
 	var extra map[string]json.RawMessage
 	for k, v := range top {
 		if _, isExact := known[k]; isExact {
 			continue
 		}
-		if exact, folds := knownLower[strings.ToLower(k)]; folds {
-			return nil, fmt.Errorf("%w: unexpected casing for key %q (expected %q)", ErrValidation, k, exact)
+		for knownKey := range known {
+			if strings.EqualFold(k, knownKey) {
+				return nil, fmt.Errorf("%w: unexpected casing or Unicode fold for key %q (expected %q)", ErrValidation, k, knownKey)
+			}
 		}
 		if extra == nil {
 			extra = make(map[string]json.RawMessage)
@@ -152,10 +150,6 @@ func checkNestedCaseCollisions(raw json.RawMessage, t reflect.Type, path string)
 			return nil
 		}
 		fields := structJSONFieldTypes(t)
-		lower := make(map[string]string, len(fields))
-		for name := range fields {
-			lower[strings.ToLower(name)] = name
-		}
 		for k, v := range obj {
 			if ft, exact := fields[k]; exact {
 				if err := checkNestedCaseCollisions(v, ft, path+"."+k); err != nil {
@@ -163,8 +157,10 @@ func checkNestedCaseCollisions(raw json.RawMessage, t reflect.Type, path string)
 				}
 				continue
 			}
-			if exactName, folds := lower[strings.ToLower(k)]; folds {
-				return fmt.Errorf("%w: unexpected casing for key %s.%s (expected %q)", ErrValidation, path, k, exactName)
+			for exactName := range fields {
+				if strings.EqualFold(k, exactName) {
+					return fmt.Errorf("%w: unexpected casing or Unicode fold for key %s.%s (expected %q)", ErrValidation, path, k, exactName)
+				}
 			}
 		}
 	case reflect.Map:
@@ -269,7 +265,49 @@ func checkAdditiveRecursive(prefix string, oldRaw, newRaw json.RawMessage, typ r
 	}
 	oldTrim := bytes.TrimSpace(oldRaw)
 	newTrim := bytes.TrimSpace(newRaw)
-	if len(oldTrim) == 0 || oldTrim[0] != '{' || len(newTrim) == 0 || newTrim[0] != '{' {
+	if len(oldTrim) == 0 || len(newTrim) == 0 {
+		return nil
+	}
+	joinKey := func(k string) string {
+		if prefix == "" {
+			return k
+		}
+		return prefix + "." + k
+	}
+
+	if typ.Kind() == reflect.Slice {
+		if oldTrim[0] != '[' || newTrim[0] != '[' || typ.Elem().Kind() != reflect.Struct {
+			return nil
+		}
+		var oldItems, newItems []json.RawMessage
+		if json.Unmarshal(oldTrim, &oldItems) != nil || json.Unmarshal(newTrim, &newItems) != nil {
+			return nil
+		}
+		keyField := sliceIdentityKey(typ.Elem())
+		if keyField == "" {
+			return nil
+		}
+		newByKey := make(map[string]json.RawMessage, len(newItems))
+		for _, ni := range newItems {
+			if id, ok := extractStringKey(ni, keyField); ok {
+				newByKey[id] = ni
+			}
+		}
+		for _, oi := range oldItems {
+			id, ok := extractStringKey(oi, keyField)
+			if !ok {
+				continue
+			}
+			if ni, found := newByKey[id]; found {
+				if err := checkAdditiveRecursive(fmt.Sprintf("%s[%s=%s]", prefix, keyField, id), oi, ni, typ.Elem(), dropped); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if oldTrim[0] != '{' || newTrim[0] != '{' {
 		return nil
 	}
 	var oldMap, newMap map[string]json.RawMessage
@@ -278,12 +316,6 @@ func checkAdditiveRecursive(prefix string, oldRaw, newRaw json.RawMessage, typ r
 	}
 	if err := json.Unmarshal(newTrim, &newMap); err != nil {
 		return fmt.Errorf("%w: candidate object: %v", ErrInvalidJSON, err)
-	}
-	joinKey := func(k string) string {
-		if prefix == "" {
-			return k
-		}
-		return prefix + "." + k
 	}
 
 	switch typ.Kind() {
@@ -302,6 +334,9 @@ func checkAdditiveRecursive(prefix string, oldRaw, newRaw json.RawMessage, typ r
 				if err := checkAdditiveRecursive(joinKey(k), ov, nv, ft, dropped); err != nil {
 					return err
 				}
+			} else {
+				// Optional known struct omitted: fail if old value carried any unknown additive keys.
+				collectUnknownKeys(joinKey(k), ov, ft, dropped)
 			}
 		}
 	case reflect.Map:
@@ -309,14 +344,67 @@ func checkAdditiveRecursive(prefix string, oldRaw, newRaw json.RawMessage, typ r
 			return nil
 		}
 		for k, ov := range oldMap {
-			if nv, inNew := newMap[k]; inNew {
-				if err := checkAdditiveRecursive(joinKey(k), ov, nv, typ.Elem(), dropped); err != nil {
-					return err
-				}
+			nv, inNew := newMap[k]
+			if !inNew {
+				*dropped = append(*dropped, joinKey(k))
+				continue
+			}
+			if err := checkAdditiveRecursive(joinKey(k), ov, nv, typ.Elem(), dropped); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func sliceIdentityKey(elemType reflect.Type) string {
+	fields := structJSONFieldTypes(elemType)
+	if _, ok := fields["path"]; ok {
+		return "path"
+	}
+	if _, ok := fields["id"]; ok {
+		return "id"
+	}
+	return ""
+}
+
+func extractStringKey(raw json.RawMessage, key string) (string, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return "", false
+	}
+	v, ok := m[key]
+	if !ok {
+		return "", false
+	}
+	var s string
+	if json.Unmarshal(v, &s) != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func collectUnknownKeys(prefix string, raw json.RawMessage, typ reflect.Type, dropped *[]string) {
+	for typ.Kind() == reflect.Ptr {
+		typ = typ.Elem()
+	}
+	trim := bytes.TrimSpace(raw)
+	if len(trim) == 0 || trim[0] != '{' || typ.Kind() != reflect.Struct {
+		return
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(trim, &m) != nil {
+		return
+	}
+	fields := structJSONFieldTypes(typ)
+	for k, v := range m {
+		ft, ok := fields[k]
+		if !ok {
+			*dropped = append(*dropped, prefix+"."+k)
+			continue
+		}
+		collectUnknownKeys(prefix+"."+k, v, ft, dropped)
+	}
 }
 
 // DecodeRawTopLevel validates UTF-8 and duplicate keys and returns the top-level JSON object map.
