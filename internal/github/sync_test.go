@@ -150,13 +150,21 @@ func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		m.writeJSON(w, http.StatusOK, m.repo)
 
 	case rest == "/labels":
-		m.paginateAndWrite(w, r, len(m.labels), func(s, e int) {
-			m.writeJSON(w, http.StatusOK, m.labels[s:e])
+		labels := m.labels
+		if labels == nil {
+			labels = []LabelDTO{}
+		}
+		m.paginateAndWrite(w, r, len(labels), func(s, e int) {
+			m.writeJSON(w, http.StatusOK, labels[s:e])
 		})
 
 	case rest == "/milestones":
-		m.paginateAndWrite(w, r, len(m.milestones), func(s, e int) {
-			m.writeJSON(w, http.StatusOK, m.milestones[s:e])
+		milestones := m.milestones
+		if milestones == nil {
+			milestones = []MilestoneDTO{}
+		}
+		m.paginateAndWrite(w, r, len(milestones), func(s, e int) {
+			m.writeJSON(w, http.StatusOK, milestones[s:e])
 		})
 
 	case strings.HasPrefix(rest, "/milestones/"):
@@ -172,7 +180,7 @@ func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	case rest == "/issues":
 		since := r.URL.Query().Get("since")
 		dir := r.URL.Query().Get("direction")
-		var items []IssueDTO
+		items := []IssueDTO{}
 		for _, iss := range m.issues {
 			if filterSince(iss.UpdatedAt, since) {
 				items = append(items, iss)
@@ -194,7 +202,7 @@ func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	case rest == "/issues/comments":
 		since := r.URL.Query().Get("since")
 		dir := r.URL.Query().Get("direction")
-		var items []IssueCommentDTO
+		items := []IssueCommentDTO{}
 		for _, c := range m.issueCmts {
 			if filterSince(c.UpdatedAt, since) {
 				items = append(items, c)
@@ -225,7 +233,7 @@ func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(rest, "/issues/") && strings.HasSuffix(rest, "/comments"):
 		numStr := strings.TrimSuffix(strings.TrimPrefix(rest, "/issues/"), "/comments")
-		var items []IssueCommentDTO
+		items := []IssueCommentDTO{}
 		for _, c := range m.issueCmts {
 			if strings.HasSuffix(c.IssueURL, "/issues/"+numStr) {
 				items = append(items, c)
@@ -255,14 +263,18 @@ func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		m.writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
 
 	case rest == "/pulls":
-		m.paginateAndWrite(w, r, len(m.pulls), func(s, e int) {
-			m.writeJSON(w, http.StatusOK, m.pulls[s:e])
+		pulls := m.pulls
+		if pulls == nil {
+			pulls = []PullRequestDTO{}
+		}
+		m.paginateAndWrite(w, r, len(pulls), func(s, e int) {
+			m.writeJSON(w, http.StatusOK, pulls[s:e])
 		})
 
 	case rest == "/pulls/comments":
 		since := r.URL.Query().Get("since")
 		dir := r.URL.Query().Get("direction")
-		var items []ReviewCommentDTO
+		items := []ReviewCommentDTO{}
 		for _, rc := range m.reviewCmts {
 			if filterSince(rc.UpdatedAt, since) {
 				items = append(items, rc)
@@ -293,7 +305,7 @@ func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/comments"):
 		numStr := strings.TrimSuffix(strings.TrimPrefix(rest, "/pulls/"), "/comments")
-		var items []ReviewCommentDTO
+		items := []ReviewCommentDTO{}
 		for _, rc := range m.reviewCmts {
 			if strings.HasSuffix(rc.PullRequestURL, "/pulls/"+numStr) {
 				items = append(items, rc)
@@ -319,6 +331,9 @@ func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
 		num, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews"), 10, 64)
 		items := m.reviews[num]
+		if items == nil {
+			items = []ReviewDTO{}
+		}
 		m.paginateAndWrite(w, r, len(items), func(s, e int) {
 			m.writeJSON(w, http.StatusOK, items[s:e])
 		})

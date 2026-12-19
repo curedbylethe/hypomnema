@@ -298,7 +298,7 @@ func TestAdversarialMutablePageMembership(t *testing.T) {
 	moved := m.issueCmts[0]
 	moved.UpdatedAt = "2026-12-18T10:05:00Z"
 	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" {
+		if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" && r.URL.Query().Get("since") == "" {
 			if r.URL.Query().Get("page") == "2" {
 				m.writeJSON(w, http.StatusOK, []IssueCommentDTO{m.issueCmts[3], moved})
 				return true
@@ -319,7 +319,7 @@ func TestAdversarialMutablePageMembership(t *testing.T) {
 
 	// Simulate ABDE counterexample on /issues/comments (id "3" skipped across pages), repaired via /issues/17/comments.
 	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" {
+		if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" && r.URL.Query().Get("since") == "" {
 			if r.URL.Query().Get("page") == "2" {
 				m.writeJSON(w, http.StatusOK, []IssueCommentDTO{m.issueCmts[3]})
 				return true
@@ -531,6 +531,7 @@ func TestAdversarialAmbiguousDisappearance410And301Transfer(t *testing.T) {
 	delete(m.deletedIss, 17)
 	delete(m.movedIss, 18)
 	m.issues = savedIssues
+	m.issues[0].Comments = 0 // comment 201 remains absent from the current comment listing
 	m.labels = savedLabels
 	m.serverTime = m.serverTime.Add(10 * time.Minute)
 	reappearRes, err := Sync(ctx, c, fullRes.Snapshot, RunOptions{RepoSlug: "acme/widget", Full: true})
@@ -687,6 +688,351 @@ func TestAdversarialNewlyEnabledFamilyAndDisabledIssues(t *testing.T) {
 	}
 	if syncRes.Snapshot.Manifest.Coverage["reviews"].Mode != "full" || len(syncRes.Snapshot.Reviews) != 1 {
 		t.Fatalf("expected full reviews backfill, got mode=%s count=%d", syncRes.Snapshot.Manifest.Coverage["reviews"].Mode, len(syncRes.Snapshot.Reviews))
+	}
+}
+
+func TestAdversarialRejectsNonArrayRESTPages(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+
+	// Null labels page must not be accepted as an empty successful baseline.
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/labels" {
+			m.writeJSON(w, http.StatusOK, nil)
+			return true
+		}
+		return false
+	}
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), Now: func() time.Time { return m.serverTime }})
+	if _, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); err == nil || !strings.Contains(err.Error(), "expected JSON array page") {
+		t.Fatalf("expected non-array labels page rejection, got %v", err)
+	}
+
+	// Null updated-stream page must also be rejected.
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" {
+			m.writeJSON(w, http.StatusOK, nil)
+			return true
+		}
+		return false
+	}
+	if _, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); err == nil || !strings.Contains(err.Error(), "expected JSON array page") {
+		t.Fatalf("expected non-array updated-stream page rejection, got %v", err)
+	}
+
+	// Null descending probe page must be rejected when cap detection invokes it.
+	c2, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), PerPage: 2, Now: func() time.Time { return m.serverTime }})
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/repos/acme/widget/issues/comments" {
+			return false
+		}
+		if r.URL.Query().Get("direction") == "desc" {
+			m.writeJSON(w, http.StatusOK, nil)
+			return true
+		}
+		if r.URL.Query().Get("since") == "" {
+			m.writeJSON(w, http.StatusOK, m.issueCmts[:2])
+			return true
+		}
+		return false
+	}
+	if _, err := CollectBaseline(ctx, c2, RunOptions{RepoSlug: "acme/widget"}); err == nil || !strings.Contains(err.Error(), "expected JSON array page") {
+		t.Fatalf("expected non-array descending probe rejection, got %v", err)
+	}
+}
+
+func TestAdversarialBoundaryTimestampTieVerification(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	sameTS := "2026-12-18T10:00:00Z"
+	body := "tie"
+	m.labels = nil
+	m.milestones = nil
+	m.pulls = nil
+	m.issueCmts = nil
+	m.reviews = map[int64][]ReviewDTO{}
+	m.reviewCmts = nil
+	m.issues = []IssueDTO{
+		{ID: "9001", Number: 17, URL: m.baseURL() + "/repos/acme/widget/issues/17", Title: "one", Body: &body, State: "open", User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: sameTS, UpdatedAt: sameTS},
+		{ID: "9002", Number: 18, URL: m.baseURL() + "/repos/acme/widget/issues/18", Title: "two", Body: &body, State: "open", User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: sameTS, UpdatedAt: sameTS},
+		{ID: "9003", Number: 19, URL: m.baseURL() + "/repos/acme/widget/issues/19", Title: "three", Body: &body, State: "open", User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: sameTS, UpdatedAt: sameTS},
+	}
+
+	// Ascending page is capped to two tied records; descending probe returns an already-seen tie.
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/repos/acme/widget/issues" {
+			return false
+		}
+		if r.URL.Query().Get("direction") == "desc" {
+			m.writeJSON(w, http.StatusOK, []IssueDTO{m.issues[0]})
+			return true
+		}
+		if r.URL.Query().Get("since") == "" {
+			m.writeJSON(w, http.StatusOK, m.issues[:2])
+			return true
+		}
+		return false
+	}
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), PerPage: 2, Now: func() time.Time { return m.serverTime }})
+	res, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatalf("expected boundary tie recovery, got %v", err)
+	}
+	if len(res.Snapshot.Issues) != 3 {
+		t.Fatalf("expected all 3 tied boundary issues recovered, got %d", len(res.Snapshot.Issues))
+	}
+}
+
+func TestAdversarialFeatureEnableBackfillAndMidRunFlagAbort(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	// Initial baseline has Issues disabled, with only the PR marker/comment visible.
+	m.repo.HasIssues = false
+	m.issues = m.issues[1:]
+	m.issueCmts = m.issueCmts[1:]
+
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), Token: "tok", Now: func() time.Time { return m.serverTime }})
+	base, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatalf("baseline: %v", err)
+	}
+	if base.Snapshot.Manifest.Access.Features.HasIssues {
+		t.Fatal("expected has_issues=false in baseline")
+	}
+
+	// Enable Issues and add a backdated issue with a comment older than the checkpoint.
+	m.repo.HasIssues = true
+	oldBody := "old issue"
+	oldTS := "2026-12-17T09:00:00Z"
+	m.issues = append(m.issues, IssueDTO{
+		ID: "9010", Number: 60, URL: m.baseURL() + "/repos/acme/widget/issues/60", Title: "Backfilled", Body: &oldBody,
+		State: "open", User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: oldTS, UpdatedAt: oldTS, Comments: 1,
+	})
+	m.issueCmts = append(m.issueCmts, IssueCommentDTO{
+		ID: "9040", URL: m.baseURL() + "/repos/acme/widget/issues/comments/9040",
+		HTMLURL:  "https://github.com/acme/widget/issues/60#issuecomment-9040",
+		IssueURL: m.baseURL() + "/repos/acme/widget/issues/60", Body: &oldBody,
+		User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: oldTS, UpdatedAt: oldTS,
+	})
+	m.serverTime = m.serverTime.Add(10 * time.Minute)
+	syncRes, err := Sync(ctx, c, base.Snapshot, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatalf("sync after enabling issues: %v", err)
+	}
+	if syncRes.Snapshot.Manifest.Coverage["issues"].Mode != "full" || syncRes.Snapshot.Manifest.Coverage["issue_comments"].Mode != "full" {
+		t.Fatalf("expected full backfill when issues enabled, got issues=%s comments=%s",
+			syncRes.Snapshot.Manifest.Coverage["issues"].Mode, syncRes.Snapshot.Manifest.Coverage["issue_comments"].Mode)
+	}
+	foundIssue, foundComment := false, false
+	for _, iss := range syncRes.Snapshot.Issues {
+		if iss.Number == 60 {
+			foundIssue = true
+		}
+	}
+	for _, cmt := range syncRes.Snapshot.IssueComments {
+		if cmt.ID == "9040" {
+			foundComment = true
+		}
+	}
+	if !foundIssue || !foundComment {
+		t.Fatalf("expected backdated issue and comment backfilled, issue=%t comment=%t", foundIssue, foundComment)
+	}
+
+	// Mid-run feature flag change must abort before publishing so the next run observes the transition.
+	m2 := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m2)
+	c3, _ := NewClient(ClientOptions{BaseURL: m2.baseURL(), Token: "tok", Now: func() time.Time { return m2.serverTime }})
+	prev2, err := CollectBaseline(ctx, c3, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues" {
+			m2.repo.HasIssues = false
+		}
+		return false
+	}
+	m2.serverTime = m2.serverTime.Add(5 * time.Minute)
+	if _, err := Sync(ctx, c3, prev2.Snapshot, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrFeatureFlagsChanged) {
+		t.Fatalf("expected ErrFeatureFlagsChanged on mid-run feature flip, got %v", err)
+	}
+}
+
+func TestAdversarialAbsentPRReviewsRouteThroughReconcile(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	_, _, st, oid1, prev := setupBaselineStore(t, m, "tok")
+	savedPulls := append([]PullRequestDTO(nil), m.pulls...)
+
+	// Archived PR disappears from current lists and its review endpoint 404s.
+	m.pulls = nil
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/pulls/42/reviews" {
+			m.writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+			return true
+		}
+		return false
+	}
+	m.serverTime = m.serverTime.Add(10 * time.Minute)
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), Token: "tok", Now: func() time.Time { return m.serverTime }})
+	fullRes, err := Sync(ctx, c, prev, RunOptions{RepoSlug: "acme/widget", Full: true})
+	if err != nil {
+		t.Fatalf("absent PR full sync must probe rather than abort: %v", err)
+	}
+	found := false
+	for _, u := range fullRes.Snapshot.Manifest.Unconfirmed {
+		if u.Path == "pulls/42/record.json" && u.Reason == "probe_unavailable" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected pulls/42 probe_unavailable, got %+v", fullRes.Snapshot.Manifest.Unconfirmed)
+	}
+	if _, err := st.Publish(ctx, fullRes.Snapshot, gitstore.PublishOptions{ExpectedParentOID: &oid1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// An observed PR whose review retrieval fails must still abort.
+	m.pulls = savedPulls
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/pulls/42/reviews" {
+			m.writeJSON(w, http.StatusNotFound, map[string]string{"message": "not found"})
+			return true
+		}
+		return false
+	}
+	m.serverTime = m.serverTime.Add(5 * time.Minute)
+	if _, err := Sync(ctx, c, fullRes.Snapshot, RunOptions{RepoSlug: "acme/widget", Full: true}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for observed PR review scan, got %v", err)
+	}
+}
+
+func TestAdversarialPerParentCommentRepairDeficit(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	body := "c"
+	m.issues[0].Comments = 4
+	m.issues[1].Comments = 0
+	var all []IssueCommentDTO
+	for i := 1; i <= 4; i++ {
+		ts := fmt.Sprintf("2026-12-18T10:0%d:00Z", i)
+		id := strconv.Itoa(i)
+		all = append(all, IssueCommentDTO{
+			ID: FlexibleID(id), URL: m.baseURL() + "/repos/acme/widget/issues/comments/" + id,
+			HTMLURL:  "https://github.com/acme/widget/issues/17#issuecomment-" + id,
+			IssueURL: m.baseURL() + "/repos/acme/widget/issues/17",
+			User:     &ActorDTO{ID: "1", Login: "a", Type: "User"}, Body: &body, CreatedAt: ts, UpdatedAt: ts,
+		})
+	}
+	m.issueCmts = all
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" {
+			m.writeJSON(w, http.StatusOK, all[:3])
+			return true
+		}
+		if r.URL.Path == "/repos/acme/widget/issues/17/comments" {
+			m.writeJSON(w, http.StatusOK, all[:3])
+			return true
+		}
+		return false
+	}
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), PerPage: 10, Now: func() time.Time { return m.serverTime }})
+	if _, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrPaginationTruncated) {
+		t.Fatalf("expected fail-closed deficit error after repair, got %v", err)
+	}
+
+	// If the refreshed expected count explains the deficit, the scan may complete.
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" {
+			m.writeJSON(w, http.StatusOK, all[:3])
+			return true
+		}
+		if r.URL.Path == "/repos/acme/widget/issues/17/comments" {
+			m.writeJSON(w, http.StatusOK, all[:3])
+			return true
+		}
+		if r.URL.Path == "/repos/acme/widget/issues/17" {
+			dto := m.issues[0]
+			dto.Comments = 3
+			m.writeJSON(w, http.StatusOK, dto)
+			return true
+		}
+		return false
+	}
+	res, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"})
+	if err != nil {
+		t.Fatalf("expected refreshed count to permit completion: %v", err)
+	}
+	if len(res.Snapshot.IssueComments) != 3 {
+		t.Fatalf("expected 3 collected comments, got %d", len(res.Snapshot.IssueComments))
+	}
+}
+
+func TestAdversarialCatchUpHonorsCapDetection(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	body := "c"
+	old3TS := "2026-12-18T11:30:00Z"
+	m.issueCmts = append(m.issueCmts, IssueCommentDTO{
+		ID: "203", URL: m.baseURL() + "/repos/acme/widget/issues/comments/203",
+		HTMLURL:  "https://github.com/acme/widget/issues/17#issuecomment-203",
+		IssueURL: m.baseURL() + "/repos/acme/widget/issues/17", Body: &body,
+		User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: old3TS, UpdatedAt: old3TS,
+	})
+	m.issues[0].Comments = 2
+	dir, env, st, baseTip, prev := setupBaselineStore(t, m, "tok")
+	before := captureRepoSnapshot(t, dir, env)
+
+	m.serverTime = m.serverTime.Add(10 * time.Minute)
+	runStart := m.serverTime
+	overlapTS := func(offset time.Duration) string { return runStart.Add(-offset).Format(time.RFC3339) }
+	overlap := []IssueCommentDTO{
+		{ID: "888", URL: m.baseURL() + "/repos/acme/widget/issues/comments/888", HTMLURL: "https://github.com/acme/widget/issues/17#issuecomment-888", IssueURL: m.baseURL() + "/repos/acme/widget/issues/17", Body: &body, User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: overlapTS(4 * time.Minute), UpdatedAt: overlapTS(4 * time.Minute)},
+		{ID: "889", URL: m.baseURL() + "/repos/acme/widget/issues/comments/889", HTMLURL: "https://github.com/acme/widget/issues/17#issuecomment-889", IssueURL: m.baseURL() + "/repos/acme/widget/issues/17", Body: &body, User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: overlapTS(3 * time.Minute), UpdatedAt: overlapTS(3 * time.Minute)},
+	}
+	late := IssueCommentDTO{ID: "999", URL: m.baseURL() + "/repos/acme/widget/issues/comments/999", HTMLURL: "https://github.com/acme/widget/issues/17#issuecomment-999", IssueURL: m.baseURL() + "/repos/acme/widget/issues/17", Body: &body, User: &ActorDTO{ID: "1", Login: "a", Type: "User"}, CreatedAt: overlapTS(2 * time.Minute), UpdatedAt: overlapTS(2 * time.Minute)}
+	m.issueCmts = append(m.issueCmts, overlap...)
+	m.issueCmts = append(m.issueCmts, late)
+
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/repos/acme/widget/issues/comments" {
+			return false
+		}
+		if r.URL.Query().Get("direction") == "desc" {
+			m.writeJSON(w, http.StatusOK, []IssueCommentDTO{late})
+			return true
+		}
+		if r.URL.Query().Get("since") != "" {
+			// Catch-up responses are silently capped to one full page, hiding the late record.
+			m.writeJSON(w, http.StatusOK, overlap)
+			return true
+		}
+		if r.URL.Query().Get("page") == "2" {
+			m.writeJSON(w, http.StatusOK, m.issueCmts[2:3])
+			return true
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widget/issues/comments?page=2>; rel="next"`, m.baseURL()))
+		m.writeJSON(w, http.StatusOK, m.issueCmts[:2])
+		return true
+	}
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), Token: "tok", PerPage: 2, Now: func() time.Time { return m.serverTime }})
+	if _, err := Sync(ctx, c, prev, RunOptions{RepoSlug: "acme/widget", Full: true}); !errors.Is(err, ErrSaturatedTimestamp) {
+		t.Fatalf("expected catch-up cap detection failure, got %v", err)
+	}
+	after := captureRepoSnapshot(t, dir, env)
+	assertSourceUnchanged(t, before, after)
+	if after.archTip != baseTip {
+		t.Fatalf("archive tip moved on catch-up cap failure: %s -> %s", baseTip, after.archTip)
+	}
+	_, _, loaded, err := st.LoadSnapshot(ctx, "")
+	if err != nil || *loaded.Manifest.Coverage["issue_comments"].Checkpoint != *prev.Manifest.Coverage["issue_comments"].Checkpoint {
+		t.Fatal("checkpoint changed on catch-up cap failure")
 	}
 }
 

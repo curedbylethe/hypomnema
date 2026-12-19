@@ -26,6 +26,7 @@ type RunOptions struct {
 	ProducerVersion              string
 	Full                         bool
 	OverlapSeconds               int
+	OverlapSecondsSet            bool
 	AllowOwnerOrVisibilityChange bool
 	ExcludeFamilies              []string
 }
@@ -119,7 +120,7 @@ func executeRun(ctx context.Context, client *Client, prevSnap *archive.Snapshot,
 		return RunResult{}, fmt.Errorf("overlap_seconds must be >= 0, got %d", opts.OverlapSeconds)
 	}
 	overlapSec := opts.OverlapSeconds
-	if overlapSec == 0 {
+	if overlapSec == 0 && !opts.OverlapSecondsSet {
 		overlapSec = DefaultOverlapSeconds
 	}
 
@@ -243,6 +244,16 @@ func (s *runState) preflight(ctx context.Context) error {
 		s.prevFeatures = &pf
 		if (pf.HasIssues && !s.features.HasIssues) || (pf.HasPullRequests && !s.features.HasPullRequests) {
 			s.fullMode = true
+		}
+		if !pf.HasIssues && s.features.HasIssues {
+			s.needsFull["issues"] = true
+			s.needsFull["issue_comments"] = true
+		}
+		if !pf.HasPullRequests && s.features.HasPullRequests {
+			s.needsFull["pulls"] = true
+			s.needsFull["reviews"] = true
+			s.needsFull["review_comments"] = true
+			s.needsFull["issue_comments"] = true
 		}
 
 		// Check server clock has not moved behind any previously persisted checkpoint.
@@ -495,39 +506,7 @@ func (s *runState) collectIssues(ctx context.Context, runStartStr string) (int, 
 		base += "&since=" + url.QueryEscape(fs)
 	}
 
-	buildWindow := func(since time.Time) string {
-		return s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues?state=all&sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, url.QueryEscape(since.UTC().Format(time.RFC3339))))
-	}
-	probeDesc := func(ctx context.Context) ([]IssueDTO, error) {
-		var page []IssueDTO
-		_, err := s.client.getSingleDTO(ctx, "issues", s.client.repoURL(s.canonicalSlug, "/issues?state=all&sort=updated&direction=desc&per_page=1"), &page)
-		return page, err
-	}
-	resolveConflict := func(ctx context.Context, item IssueDTO) (IssueDTO, bool, error) {
-		var dto IssueDTO
-		_, err := s.client.getSingleDTO(ctx, "issues", s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d", item.Number)), &dto)
-		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrGone) {
-			return IssueDTO{}, false, nil
-		}
-		if err != nil {
-			return IssueDTO{}, false, err
-		}
-		return dto, true, nil
-	}
-
-	res, err := paginateUpdatedStream(ctx, s.client, StreamOptions[IssueDTO]{
-		Family:          "issues",
-		InitialURL:      s.client.repoURL(s.canonicalSlug, base),
-		RepoID:          s.repoID,
-		CanonicalSlug:   s.canonicalSlug,
-		Aliases:         s.aliases,
-		BuildWindowURL:  buildWindow,
-		ProbeDescending: probeDesc,
-		ItemID:          func(d IssueDTO) string { return d.ID.String() },
-		ItemUpdatedAt:   func(d IssueDTO) (time.Time, error) { return time.Parse(time.RFC3339Nano, d.UpdatedAt) },
-		ItemDigest:      func(d IssueDTO) (string, error) { return canonicalDigest(d) },
-		ResolveConflict: resolveConflict,
-	})
+	res, err := paginateUpdatedStream(ctx, s.client, s.issueStreamOptions(s.client.repoURL(s.canonicalSlug, base)))
 	if err != nil {
 		return 0, err
 	}
@@ -728,39 +707,7 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 		fromStr = &fs
 		base += "&since=" + url.QueryEscape(fs)
 	}
-	buildWindow := func(since time.Time) string {
-		return s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, url.QueryEscape(since.UTC().Format(time.RFC3339))))
-	}
-	probeDesc := func(ctx context.Context) ([]IssueCommentDTO, error) {
-		var page []IssueCommentDTO
-		_, err := s.client.getSingleDTO(ctx, "issue_comments", s.client.repoURL(s.canonicalSlug, "/issues/comments?sort=updated&direction=desc&per_page=1"), &page)
-		return page, err
-	}
-	resolveConflict := func(ctx context.Context, item IssueCommentDTO) (IssueCommentDTO, bool, error) {
-		var dto IssueCommentDTO
-		_, err := s.client.getSingleDTO(ctx, "issue_comments", s.client.repoURL(s.canonicalSlug, "/issues/comments/"+item.ID.String()), &dto)
-		if errors.Is(err, ErrNotFound) {
-			return IssueCommentDTO{}, false, nil
-		}
-		if err != nil {
-			return IssueCommentDTO{}, false, err
-		}
-		return dto, true, nil
-	}
-
-	res, err := paginateUpdatedStream(ctx, s.client, StreamOptions[IssueCommentDTO]{
-		Family:          "issue_comments",
-		InitialURL:      s.client.repoURL(s.canonicalSlug, base),
-		RepoID:          s.repoID,
-		CanonicalSlug:   s.canonicalSlug,
-		Aliases:         s.aliases,
-		BuildWindowURL:  buildWindow,
-		ProbeDescending: probeDesc,
-		ItemID:          func(d IssueCommentDTO) string { return d.ID.String() },
-		ItemUpdatedAt:   func(d IssueCommentDTO) (time.Time, error) { return time.Parse(time.RFC3339Nano, d.UpdatedAt) },
-		ItemDigest:      func(d IssueCommentDTO) (string, error) { return canonicalDigest(d) },
-		ResolveConflict: resolveConflict,
-	})
+	res, err := paginateUpdatedStream(ctx, s.client, s.issueCommentStreamOptions(s.client.repoURL(s.canonicalSlug, base)))
 	if err != nil {
 		return 0, err
 	}
@@ -773,15 +720,19 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 	}
 
 	// Cross-check per-parent comment counts to detect and repair mutable-page omissions.
-	countsByParent := make(map[int64]int)
-	for _, c := range s.issueComments {
-		if s.fullMode {
-			if p, err := archive.IssueCommentPath(c.Parent.Kind, c.Parent.Number, c.ID); err == nil && !s.seenPaths[p] {
-				continue
+	countParentComments := func() map[int64]int {
+		counts := make(map[int64]int)
+		for _, c := range s.issueComments {
+			if s.fullMode {
+				if p, err := archive.IssueCommentPath(c.Parent.Kind, c.Parent.Number, c.ID); err == nil && !s.seenPaths[p] {
+					continue
+				}
 			}
+			counts[c.Parent.Number]++
 		}
-		countsByParent[c.Parent.Number]++
+		return counts
 	}
+	countsByParent := countParentComments()
 	var shortParents []int64
 	for num, want := range s.issueCommentCnt {
 		if countsByParent[num] < want {
@@ -796,11 +747,13 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 	sort.Slice(shortParents, func(i, j int) bool { return shortParents[i] < shortParents[j] })
 	seenSet := make(map[int64]bool)
 	extraPages := 0
+	var repairedParents []int64
 	for _, num := range shortParents {
 		if seenSet[num] {
 			continue
 		}
 		seenSet[num] = true
+		repairedParents = append(repairedParents, num)
 		pRes, pErr := paginateSimple[IssueCommentDTO](
 			ctx, s.client, "issue_comments",
 			s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d/comments?per_page=%d", num, s.client.perPage)),
@@ -818,6 +771,32 @@ func (s *runState) collectIssueComments(ctx context.Context, runStartStr string)
 			}
 			if !existed {
 				recovered++
+			}
+		}
+	}
+	if len(repairedParents) > 0 {
+		countsByParent = countParentComments()
+		for _, num := range repairedParents {
+			want, isIssue := s.issueCommentCnt[num]
+			if !isIssue {
+				want = s.prCommentCnt[num]
+			}
+			if countsByParent[num] >= want {
+				continue
+			}
+			var parentDTO IssueDTO
+			_, err := s.client.getSingleDTO(ctx, "issues", s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d", num)), &parentDTO)
+			if err != nil {
+				return 0, fmt.Errorf("refresh expected comment count for parent #%d: %w", num, err)
+			}
+			extraPages++
+			if isIssue {
+				s.issueCommentCnt[num] = parentDTO.Comments
+			} else {
+				s.prCommentCnt[num] = parentDTO.Comments
+			}
+			if countsByParent[num] < parentDTO.Comments {
+				return 0, fmt.Errorf("%w: issue_comments parent #%d expected %d comments, found %d after per-parent repair", ErrPaginationTruncated, num, parentDTO.Comments, countsByParent[num])
 			}
 		}
 	}
@@ -894,39 +873,7 @@ func (s *runState) collectReviewComments(ctx context.Context, runStartStr string
 		fromStr = &fs
 		base += "&since=" + url.QueryEscape(fs)
 	}
-	buildWindow := func(since time.Time) string {
-		return s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/pulls/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, url.QueryEscape(since.UTC().Format(time.RFC3339))))
-	}
-	probeDesc := func(ctx context.Context) ([]ReviewCommentDTO, error) {
-		var page []ReviewCommentDTO
-		_, err := s.client.getSingleDTO(ctx, "review_comments", s.client.repoURL(s.canonicalSlug, "/pulls/comments?sort=updated&direction=desc&per_page=1"), &page)
-		return page, err
-	}
-	resolveConflict := func(ctx context.Context, item ReviewCommentDTO) (ReviewCommentDTO, bool, error) {
-		var dto ReviewCommentDTO
-		_, err := s.client.getSingleDTO(ctx, "review_comments", s.client.repoURL(s.canonicalSlug, "/pulls/comments/"+item.ID.String()), &dto)
-		if errors.Is(err, ErrNotFound) {
-			return ReviewCommentDTO{}, false, nil
-		}
-		if err != nil {
-			return ReviewCommentDTO{}, false, err
-		}
-		return dto, true, nil
-	}
-
-	res, err := paginateUpdatedStream(ctx, s.client, StreamOptions[ReviewCommentDTO]{
-		Family:          "review_comments",
-		InitialURL:      s.client.repoURL(s.canonicalSlug, base),
-		RepoID:          s.repoID,
-		CanonicalSlug:   s.canonicalSlug,
-		Aliases:         s.aliases,
-		BuildWindowURL:  buildWindow,
-		ProbeDescending: probeDesc,
-		ItemID:          func(d ReviewCommentDTO) string { return d.ID.String() },
-		ItemUpdatedAt:   func(d ReviewCommentDTO) (time.Time, error) { return time.Parse(time.RFC3339Nano, d.UpdatedAt) },
-		ItemDigest:      func(d ReviewCommentDTO) (string, error) { return canonicalDigest(d) },
-		ResolveConflict: resolveConflict,
-	})
+	res, err := paginateUpdatedStream(ctx, s.client, s.reviewCommentStreamOptions(s.client.repoURL(s.canonicalSlug, base)))
 	if err != nil {
 		return 0, err
 	}
@@ -1000,11 +947,7 @@ func (s *runState) ingestReviewCommentDTO(ctx context.Context, dto ReviewComment
 func (s *runState) runCatchUp(ctx context.Context) error {
 	since := url.QueryEscape(s.runStart.Add(-s.overlap).UTC().Format(time.RFC3339))
 	if !s.excluded["issues"] {
-		res, err := paginateSimple[IssueDTO](
-			ctx, s.client, "issues",
-			s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues?state=all&sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, since)),
-			s.repoID, s.canonicalSlug, s.aliases,
-		)
+		res, err := paginateUpdatedStream(ctx, s.client, s.issueStreamOptions(s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues?state=all&sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, since))))
 		if err != nil {
 			return err
 		}
@@ -1020,11 +963,7 @@ func (s *runState) runCatchUp(ctx context.Context) error {
 		s.coverage["issues"] = cov
 	}
 	if !s.excluded["issue_comments"] {
-		res, err := paginateSimple[IssueCommentDTO](
-			ctx, s.client, "issue_comments",
-			s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, since)),
-			s.repoID, s.canonicalSlug, s.aliases,
-		)
+		res, err := paginateUpdatedStream(ctx, s.client, s.issueCommentStreamOptions(s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, since))))
 		if err != nil {
 			return err
 		}
@@ -1040,11 +979,7 @@ func (s *runState) runCatchUp(ctx context.Context) error {
 		s.coverage["issue_comments"] = cov
 	}
 	if !s.excluded["review_comments"] {
-		res, err := paginateSimple[ReviewCommentDTO](
-			ctx, s.client, "review_comments",
-			s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/pulls/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, since)),
-			s.repoID, s.canonicalSlug, s.aliases,
-		)
+		res, err := paginateUpdatedStream(ctx, s.client, s.reviewCommentStreamOptions(s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/pulls/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, since))))
 		if err != nil {
 			return err
 		}
@@ -1095,10 +1030,16 @@ func (s *runState) collectReviews(ctx context.Context, runStartStr string) error
 	isFull := s.fullMode || s.needsFull["reviews"]
 	var targets []int64
 	if isFull {
-		targets = sortedKeysInt64Pulls(s.pulls)
+		filterObserved := s.fullMode || s.needsFull["pulls"]
+		for prNum := range s.pulls {
+			if !filterObserved || s.seenPaths[archive.PullRecordPath(prNum)] {
+				targets = append(targets, prNum)
+			}
+		}
+		sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
 	} else {
 		for prNum := range s.affectedPRs {
-			if _, ok := s.pulls[prNum]; ok {
+			if _, ok := s.pulls[prNum]; ok && s.seenPaths[archive.PullRecordPath(prNum)] {
 				targets = append(targets, prNum)
 			}
 		}
@@ -1108,7 +1049,7 @@ func (s *runState) collectReviews(ctx context.Context, runStartStr string) error
 	s.client.emit(ProgressEvent{
 		Family:  "reviews",
 		Phase:   "enumerate",
-		Message: fmt.Sprintf("scanning reviews for %d pull request(s) (estimated >= %d calls)", len(targets), len(targets)),
+		Message: fmt.Sprintf("scanning reviews for %d observed pull request(s) (estimated >= %d calls)", len(targets), len(targets)),
 		Total:   len(targets),
 	})
 
@@ -1276,9 +1217,13 @@ func (s *runState) postflight(ctx context.Context) error {
 		}
 		s.canonicalSlug = repo.FullName
 	}
+	newFeatures := MapFeatureFlags(repo)
+	if newFeatures != s.features {
+		return fmt.Errorf("%w: repository feature flags changed mid-run from %+v to %+v", ErrFeatureFlagsChanged, s.features, newFeatures)
+	}
 	s.ownerID = repo.Owner.ID.String()
 	s.visibility = vis
-	s.features = MapFeatureFlags(repo)
+	s.features = newFeatures
 
 	if meta.HasTime {
 		s.runEnd = meta.ServerTime.UTC().Truncate(time.Second)
@@ -1395,6 +1340,96 @@ func (s *runState) buildSnapshot() (*archive.Snapshot, error) {
 		return nil, err
 	}
 	return snap, nil
+}
+
+func (s *runState) issueStreamOptions(initialURL string) StreamOptions[IssueDTO] {
+	return StreamOptions[IssueDTO]{
+		Family:        "issues",
+		InitialURL:    initialURL,
+		RepoID:        s.repoID,
+		CanonicalSlug: s.canonicalSlug,
+		Aliases:       s.aliases,
+		BuildWindowURL: func(since time.Time) string {
+			return s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues?state=all&sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, url.QueryEscape(since.UTC().Format(time.RFC3339))))
+		},
+		ProbeDescending: func(ctx context.Context) ([]IssueDTO, error) {
+			return getArrayPage[IssueDTO](ctx, s.client, "issues", s.client.repoURL(s.canonicalSlug, "/issues?state=all&sort=updated&direction=desc&per_page=1"))
+		},
+		ItemID:        func(d IssueDTO) string { return d.ID.String() },
+		ItemUpdatedAt: func(d IssueDTO) (time.Time, error) { return time.Parse(time.RFC3339Nano, d.UpdatedAt) },
+		ItemDigest:    func(d IssueDTO) (string, error) { return canonicalDigest(d) },
+		ResolveConflict: func(ctx context.Context, item IssueDTO) (IssueDTO, bool, error) {
+			var dto IssueDTO
+			_, err := s.client.getSingleDTO(ctx, "issues", s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/%d", item.Number)), &dto)
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrGone) {
+				return IssueDTO{}, false, nil
+			}
+			if err != nil {
+				return IssueDTO{}, false, err
+			}
+			return dto, true, nil
+		},
+	}
+}
+
+func (s *runState) issueCommentStreamOptions(initialURL string) StreamOptions[IssueCommentDTO] {
+	return StreamOptions[IssueCommentDTO]{
+		Family:        "issue_comments",
+		InitialURL:    initialURL,
+		RepoID:        s.repoID,
+		CanonicalSlug: s.canonicalSlug,
+		Aliases:       s.aliases,
+		BuildWindowURL: func(since time.Time) string {
+			return s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/issues/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, url.QueryEscape(since.UTC().Format(time.RFC3339))))
+		},
+		ProbeDescending: func(ctx context.Context) ([]IssueCommentDTO, error) {
+			return getArrayPage[IssueCommentDTO](ctx, s.client, "issue_comments", s.client.repoURL(s.canonicalSlug, "/issues/comments?sort=updated&direction=desc&per_page=1"))
+		},
+		ItemID:        func(d IssueCommentDTO) string { return d.ID.String() },
+		ItemUpdatedAt: func(d IssueCommentDTO) (time.Time, error) { return time.Parse(time.RFC3339Nano, d.UpdatedAt) },
+		ItemDigest:    func(d IssueCommentDTO) (string, error) { return canonicalDigest(d) },
+		ResolveConflict: func(ctx context.Context, item IssueCommentDTO) (IssueCommentDTO, bool, error) {
+			var dto IssueCommentDTO
+			_, err := s.client.getSingleDTO(ctx, "issue_comments", s.client.repoURL(s.canonicalSlug, "/issues/comments/"+item.ID.String()), &dto)
+			if errors.Is(err, ErrNotFound) {
+				return IssueCommentDTO{}, false, nil
+			}
+			if err != nil {
+				return IssueCommentDTO{}, false, err
+			}
+			return dto, true, nil
+		},
+	}
+}
+
+func (s *runState) reviewCommentStreamOptions(initialURL string) StreamOptions[ReviewCommentDTO] {
+	return StreamOptions[ReviewCommentDTO]{
+		Family:        "review_comments",
+		InitialURL:    initialURL,
+		RepoID:        s.repoID,
+		CanonicalSlug: s.canonicalSlug,
+		Aliases:       s.aliases,
+		BuildWindowURL: func(since time.Time) string {
+			return s.client.repoURL(s.canonicalSlug, fmt.Sprintf("/pulls/comments?sort=updated&direction=asc&per_page=%d&since=%s", s.client.perPage, url.QueryEscape(since.UTC().Format(time.RFC3339))))
+		},
+		ProbeDescending: func(ctx context.Context) ([]ReviewCommentDTO, error) {
+			return getArrayPage[ReviewCommentDTO](ctx, s.client, "review_comments", s.client.repoURL(s.canonicalSlug, "/pulls/comments?sort=updated&direction=desc&per_page=1"))
+		},
+		ItemID:        func(d ReviewCommentDTO) string { return d.ID.String() },
+		ItemUpdatedAt: func(d ReviewCommentDTO) (time.Time, error) { return time.Parse(time.RFC3339Nano, d.UpdatedAt) },
+		ItemDigest:    func(d ReviewCommentDTO) (string, error) { return canonicalDigest(d) },
+		ResolveConflict: func(ctx context.Context, item ReviewCommentDTO) (ReviewCommentDTO, bool, error) {
+			var dto ReviewCommentDTO
+			_, err := s.client.getSingleDTO(ctx, "review_comments", s.client.repoURL(s.canonicalSlug, "/pulls/comments/"+item.ID.String()), &dto)
+			if errors.Is(err, ErrNotFound) {
+				return ReviewCommentDTO{}, false, nil
+			}
+			if err != nil {
+				return ReviewCommentDTO{}, false, err
+			}
+			return dto, true, nil
+		},
+	}
 }
 
 func (s *runState) resolveIssueOrPRParent(ctx context.Context, num int64) (archive.ParentRef, error) {

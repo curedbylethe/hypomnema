@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -153,7 +154,7 @@ func paginateSimple[T any](
 			return res, err
 		}
 		var page []T
-		if err := archive.DecodeJSONStrict(body, &page); err != nil {
+		if err := decodeJSONArrayPage(body, &page); err != nil {
 			return res, fmt.Errorf("decode %s page %d: %w", family, res.Pages+1, err)
 		}
 		res.Pages++
@@ -317,7 +318,7 @@ func paginateUpdatedStream[T any](ctx context.Context, c *Client, opts StreamOpt
 				return StreamResult[T]{}, err
 			}
 			var page []T
-			if err := archive.DecodeJSONStrict(body, &page); err != nil {
+			if err := decodeJSONArrayPage(body, &page); err != nil {
 				return StreamResult[T]{}, fmt.Errorf("decode %s page %d: %w", opts.Family, totalPages+1, err)
 			}
 			windowPages++
@@ -384,8 +385,16 @@ func paginateUpdatedStream[T any](ctx context.Context, c *Client, opts StreamOpt
 			if err != nil {
 				return StreamResult[T]{}, err
 			}
+			if !truncated && opts.BuildWindowURL != nil {
+				// Descending order is not stable across equal timestamps; verify the whole boundary bucket.
+				boundaryUnseen, bErr := boundaryShowsUnseen(ctx, c, opts, seenByID, maxUpdated)
+				if bErr != nil {
+					return StreamResult[T]{}, bErr
+				}
+				truncated = boundaryUnseen
+			}
 			if !truncated {
-				// Legitimate full final page matching newest item; terminate cleanly.
+				// Legitimate full final page matching newest item without unseen timestamp ties; terminate cleanly.
 				break
 			}
 		}
@@ -420,6 +429,73 @@ func paginateUpdatedStream[T any](ctx context.Context, c *Client, opts StreamOpt
 		MaxUpdatedAt:  maxUpdated,
 		HasMax:        hasMax,
 	}, nil
+}
+
+func decodeJSONArrayPage[T any](body []byte, dst *[]T) error {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return fmt.Errorf("expected JSON array page, got %q", trimmed[:min(len(trimmed), 16)])
+	}
+	return archive.DecodeJSONStrict(body, dst)
+}
+
+func getArrayPage[T any](ctx context.Context, c *Client, family, rawURL string) ([]T, error) {
+	body, _, err := c.getJSON(ctx, family, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	var page []T
+	if err := decodeJSONArrayPage(body, &page); err != nil {
+		return nil, fmt.Errorf("decode %s page: %w", family, err)
+	}
+	return page, nil
+}
+
+func boundaryShowsUnseen[T any](ctx context.Context, c *Client, opts StreamOptions[T], seenByID map[string]T, maxUpdated time.Time) (bool, error) {
+	nextURL := opts.BuildWindowURL(maxUpdated)
+	visited := make(map[string]bool)
+	pages := 0
+	for nextURL != "" {
+		if pages >= c.capProbeThreshold {
+			return false, fmt.Errorf("%w: %s boundary timestamp %s requires more than %d verification pages", ErrSaturatedTimestamp, opts.Family, maxUpdated.Format(time.RFC3339), c.capProbeThreshold)
+		}
+		if err := ValidateScopedURL(nextURL, c.baseURLStr, opts.RepoID, opts.CanonicalSlug, opts.Aliases); err != nil {
+			return false, err
+		}
+		if visited[nextURL] {
+			return false, fmt.Errorf("%w: %s repeated URL %s", ErrPaginationCycle, opts.Family, nextURL)
+		}
+		visited[nextURL] = true
+		body, meta, err := c.getJSON(ctx, opts.Family, nextURL)
+		if err != nil {
+			var uErr *UnprocessableError
+			if errors.As(err, &uErr) && pages > 0 {
+				return false, fmt.Errorf("%w: %s boundary timestamp %s hit pagination limit", ErrSaturatedTimestamp, opts.Family, maxUpdated.Format(time.RFC3339))
+			}
+			return false, err
+		}
+		var page []T
+		if err := decodeJSONArrayPage(body, &page); err != nil {
+			return false, fmt.Errorf("decode %s page: %w", opts.Family, err)
+		}
+		pages++
+		for _, item := range page {
+			upd, err := opts.ItemUpdatedAt(item)
+			if err != nil {
+				return false, err
+			}
+			if upd.UTC().Equal(maxUpdated) {
+				if _, ok := seenByID[opts.ItemID(item)]; !ok {
+					return true, nil
+				}
+			}
+		}
+		nextURL = strings.TrimSpace(meta.Links["next"])
+		if nextURL == "" && len(page) == c.perPage {
+			return false, fmt.Errorf("%w: %s boundary timestamp %s page is full without next link", ErrSaturatedTimestamp, opts.Family, maxUpdated.Format(time.RFC3339))
+		}
+	}
+	return false, nil
 }
 
 func probeShowsUnseen[T any](probe []T, seenByID map[string]T, maxUpdated time.Time, hasMax bool, opts StreamOptions[T]) (bool, error) {
