@@ -28,6 +28,8 @@ Before writing, `Publish` verifies:
 - Existing local or remote-tracking archive tips form a single-parent linear chain with one 0-parent orphan root, carry valid `manifest.json` at both root and tip, and share no ancestry with source `HEAD`.
 - Origin `provider`, `instance`, and `repository_id` match the previous tip. Slug changes require the old slug in `aliases`. Changes to `owner_id` or `visibility` pause until `--allow-owner-change` is supplied.
 - Unknown additive v1 fields present in the previous tip are preserved or the write fails closed.
+- **Optimistic parent pinning (`ExpectedParentOID`):** Callers performing long network crawls pin the commit OID loaded before collection (`""` requires an uninitialized archive with no local or remote-tracking tips). If another writer advances `refs/heads/forge-history` or introduces a remote-tracking archive mid-run, `Publish` fails closed with `ErrConcurrentModification` before creating a commit instead of silently overwriting newer records or checkpoints.
+- **Helper queries:** `RemoteURL` resolves a single unambiguous configured fetch URL without contacting the network. `LoadSnapshot` reads and strictly validates the selected archive snapshot offline.
 
 ## Remote-tracking discovery and disclosure
 

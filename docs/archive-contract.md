@@ -69,6 +69,10 @@ Required coverage keys: `issues`, `pulls`, `issue_comments`, `reviews`, `review_
   - `run.mode: "full"` requires every non-excluded family to have `mode: "full"` and non-nil `last_full`.
   - `stored` must equal the exact number of stored records (or patch blobs) in the snapshot.
 - **Unconfirmed records:** Absent records are retained rather than deleted and listed under `unconfirmed` with `path`, `since`, `last_seen`, `reason` (`absent_in_full_scan`, `probe_unavailable`, `provider_deleted_410`, `transferred`), and `evidence`.
+  - Delta runs never mark untouched records unconfirmed.
+  - Full reconciliation preserves original `since`/`last_seen` timestamps when retaining already-unconfirmed records, upgrades `absent_in_full_scan` to more specific probe findings (`provider_deleted_410`, `transferred`, `probe_unavailable`), and removes entries upon re-observation.
+- **Metadata-only patch preservation:** When refreshing a pull request that already holds a `change.patch` artifact, existing patch bytes and metadata are retained and `provider.patch.state` flips to `stale` whenever `base.sha` or `head.sha` changes.
+- **Partial review coverage limitation:** Incremental runs that scan only affected PR reviews add `partial_review_coverage_since_last_full` to `limitations` until the next full reconciliation.
 
 ## Relational validation
 
