@@ -1,0 +1,89 @@
+# Git Storage Engine (M1)
+
+This document describes how Hypomnema stores, updates, verifies, and inspects `refs/heads/forge-history` using installed Git plumbing commands.
+
+## Storage model
+
+- Archive history lives on an independent orphan branch `refs/heads/forge-history` inside the source repository.
+- Its root commit has zero parents. Every subsequent commit has exactly one parent on the archive chain.
+- Storage code never touches source refs, `HEAD`, working tree files, `.git/index`, `.git/config`, or hooks.
+- Storage code never runs `git push`, `git fetch`, `git gc`, `git prune`, or deletes `.lock` files.
+
+## Subprocess and environment isolation
+
+- Every Git call uses explicit argv with no shell.
+- Requires Git 2.36 or newer.
+- Fails closed before repository discovery if any of these inherited variables is set: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`, `GIT_QUARANTINE_PATH`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE`, `GIT_REPLACE_REF_BASE`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_TEMPLATE_DIR`.
+- `GIT_EXEC_PATH` is allowed only when it matches the clean installed `git --exec-path` (supports `git forge` subcommand dispatch while rejecting redirects).
+- Child processes receive an allowlisted environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TZ`, `SYSTEMROOT`). All `GIT_*` overrides and tokens such as `GITHUB_TOKEN` are stripped.
+- All archive operations pass `--no-replace-objects --no-lazy-fetch --git-dir=<CommonDir>`.
+- Archive commits and reflog entries use explicit archive identity (`Hypomnema Archive <hypomnema-archive@localhost>`) and respect repository signing policy (never passing `--no-gpg-sign`).
+
+## Branch ownership and origin guards
+
+Before writing, `Publish` verifies:
+
+- `refs/heads/forge-history` is not a symbolic ref and has no colliding `refs/heads/forge-history/*` refs.
+- Neither main/bare `HEAD` nor any linked worktree `HEAD` (including unborn `HEAD`) targets `refs/heads/forge-history`.
+- Existing local or remote-tracking archive tips form a single-parent linear chain with one 0-parent orphan root, carry valid `manifest.json` at both root and tip, and share no ancestry with source `HEAD`.
+- Origin `provider`, `instance`, and `repository_id` match the previous tip. Slug changes require the old slug in `aliases`. Changes to `owner_id` or `visibility` pause until `--allow-owner-change` is supplied.
+- Unknown additive v1 fields present in the previous tip are preserved or the write fails closed.
+
+## Remote-tracking discovery and disclosure
+
+- On first write when no local `refs/heads/forge-history` exists:
+  - If a compatible `refs/remotes/*/forge-history` tip exists, Hypomnema continues that history instead of creating a second root.
+  - If remote-tracking archive tips diverge, publication stops.
+  - If no local or remote archive exists, `--acknowledge-disclosure` is required before creating the root commit.
+- When a local branch exists, writes stop if local history is behind or diverged from any `refs/remotes/*/forge-history` tip.
+
+## Incremental tree construction and atomic ref transaction
+
+1. Validate the full `Snapshot` and render canonical files in memory before writing any Git objects.
+2. Stage blobs in an owner-private (`0700`) temporary directory with generated flat filenames and write them via one batched `git hash-object -w --no-filters --stdin-paths` call.
+3. Build trees bottom-up depth-by-depth using `git mktree -z --batch` with Git's canonical sort key (`name + "/"` for trees, `name` for blobs). Identical subtrees reuse the parent's existing tree OID directly.
+4. Skip creating a commit when the resulting root tree OID matches the parent tree OID.
+5. Create the commit with `git commit-tree` and publish via `git update-ref --no-deref --stdin`:
+   - Send `start`, wait for `start: ok`.
+   - Send `create` (new ref) or `update <new> <old>` (existing ref) and `prepare`, wait for `prepare: ok`.
+   - Recheck symbolic ref status and worktree occupancy while prepared.
+   - Send `commit`, wait for `commit: ok`, and read back `refs/heads/forge-history`.
+6. On failure, close `stdin` and wait for child exit before reading `stderr` and classifying errors (`ErrHookRejected`, `ErrConcurrentModification`, `ErrLockContention`).
+7. On lost commit acknowledgment, re-read `refs/heads/forge-history` and treat the write as succeeded only if it points to the candidate commit or a descendant.
+8. Both filesystem hooks and named config `reference-transaction` hooks are respected. Stale `.lock` files are never deleted automatically.
+
+## Offline verification
+
+`Verify` separates **Integrity** from **Coverage / Completeness**:
+
+- Rejects symbolic refs, missing refs, shallow repositories (`--is-shallow-repository`), partial-clone/promisor configuration, missing reachable objects (`rev-list --objects --missing=print`), invalid ancestry chains, `git fsck --full --no-dangling` failures, non-`100644` or non-blob entries, invalid schemas, strict JSON violations, broken relational links, and tampered Markdown transcripts.
+- Reports run mode, per-family coverage modes/stored counts/exclusions, unconfirmed count, and limitations separately. Passing integrity does not imply complete historical capture.
+
+## Push-risk warnings and intentional sharing
+
+`InspectPushRisks` reads effective Git config without modifying it and warns about:
+
+- `push.default=matching`
+- `remote.<name>.mirror=true`
+- wildcard or broad `remote.<name>.push` refspecs
+- multiple push URLs or push URLs rewritten via `pushurl`, `insteadOf`, or `pushInsteadOf` (credentials redacted)
+- existing `refs/remotes/<name>/forge-history` refs
+
+To share the archive deliberately after reviewing the destination owner, visibility, and full archive history:
+
+```sh
+git remote get-url --push --all origin
+git push origin refs/heads/forge-history:refs/heads/forge-history
+```
+
+A normal full clone discovers `refs/remotes/origin/forge-history`. Offline `status`, `verify`, and `inspect` read that tracking ref directly without contacting the remote.
+
+## Sensitive data incident runbook
+
+Removing a file at the branch tip leaves earlier revisions intact in Git history. If sensitive data enters `forge-history`:
+
+1. Pause synchronization, pushes, and mirror jobs. Revoke or rotate exposed secrets first.
+2. Inventory affected blobs, generated Markdown transcripts, patches, and every ref, tag, backup, fork, and clone reaching them.
+3. For an unpublished archive, rebuild a sanitized independent history (or rewrite only archive history in a controlled copy) while preserving source refs unchanged. If source history also contains the secret, escalate separately.
+4. For a shared archive, coordinate replacement with maintainers and clone owners so old tips are not pushed back. Never run automated repository-wide expiry or `git gc --prune=now` inside an active source repository.
+5. Verify the cleaned history and exclusion rules before resuming capture.
