@@ -496,6 +496,26 @@ func TestAdversarialAmbiguousDisappearance410And301Transfer(t *testing.T) {
 		reasons["issues/17/comments/201.json"] != "probe_unavailable" {
 		t.Fatalf("unexpected unconfirmed reasons: %+v", reasons)
 	}
+
+	// Non-deletion HTTP 410 on an issue with has_issues=true must classify as probe_unavailable, not provider_deleted_410.
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/17" {
+			m.writeJSON(w, http.StatusGone, map[string]string{"message": "not deleted; temporarily gone"})
+			return true
+		}
+		return false
+	}
+	m.serverTime = m.serverTime.Add(5 * time.Minute)
+	generic410Res, err := Sync(ctx, c, deltaRes.Snapshot, RunOptions{RepoSlug: "acme/widget", Full: true})
+	if err != nil {
+		t.Fatalf("generic 410 full Sync: %v", err)
+	}
+	m.pendingHook = nil
+	for _, u := range generic410Res.Snapshot.Manifest.Unconfirmed {
+		if u.Path == "issues/17/record.json" && u.Reason != "probe_unavailable" {
+			t.Fatalf("expected non-deletion 410 to classify as probe_unavailable, got %q", u.Reason)
+		}
+	}
 	// Ensure destination issue #99 was never imported.
 	for _, iss := range fullRes.Snapshot.Issues {
 		if iss.Number == 99 {
