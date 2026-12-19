@@ -449,6 +449,14 @@ func TestPaginationCycleAndStreamSaturation(t *testing.T) {
 		case 3: // non-JSON HTML error page rejected
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<html>login</html>`))
+		case 4: // HTTP 422 after page 1 fails closed in paginateSimple
+			if r.URL.Query().Get("page") == "2" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"pagination limit"}`))
+				return
+			}
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widget/labels?page=2>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte(`[{"id":"1","updated":"2026-12-19T10:00:00Z"}]`))
 		}
 	}))
 	defer srv.Close()
@@ -462,6 +470,11 @@ func TestPaginationCycleAndStreamSaturation(t *testing.T) {
 	mode.Store(1)
 	if _, err := paginateSimple[rec](ctx, c, "labels", srv.URL+"/repos/acme/widget/labels?page=1", "1", "acme/widget", nil); !errors.Is(err, ErrPaginationCycle) {
 		t.Fatalf("expected ErrPaginationCycle, got %v", err)
+	}
+
+	mode.Store(4)
+	if _, err := paginateSimple[rec](ctx, c, "labels", srv.URL+"/repos/acme/widget/labels?page=1", "1", "acme/widget", nil); !errors.Is(err, ErrPaginationTruncated) {
+		t.Fatalf("expected ErrPaginationTruncated on 422 after page 1, got %v", err)
 	}
 
 	mode.Store(2)

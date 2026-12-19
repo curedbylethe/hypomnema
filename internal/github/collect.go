@@ -380,6 +380,8 @@ func (s *runState) collectAll(ctx context.Context) error {
 		if err := s.reconcileAbsentRecords(ctx, runStartStr); err != nil {
 			return err
 		}
+		// Re-prune in case probePull observed a PENDING review tied to an inline comment.
+		s.prunePendingReviewComments()
 		s.clearObservedUnconfirmed()
 	}
 	// 13. Check feature disablement with unexplained loss on full reconciliation.
@@ -609,9 +611,6 @@ func (s *runState) collectPullsFull(ctx context.Context, runStartStr string) err
 			return err
 		}
 		if !found {
-			if res.HitCap {
-				return fmt.Errorf("%w: /pulls hit pagination cap and PR #%d from /issues could not be resolved", ErrPaginationTruncated, prNum)
-			}
 			continue
 		}
 		s.mergeEmbeddedCatalog(dto.Labels, dto.Milestone)
@@ -619,10 +618,6 @@ func (s *runState) collectPullsFull(ctx context.Context, runStartStr string) err
 			return err
 		}
 		recovered++
-	}
-	if res.HitCap {
-		// Fail closed if /pulls itself hit 422 cap because we have no since cursor for /pulls.
-		return fmt.Errorf("%w: /pulls listing hit pagination cap with unresolved completeness", ErrPaginationTruncated)
 	}
 
 	seen := len(res.Items) + recovered
