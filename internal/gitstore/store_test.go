@@ -351,11 +351,12 @@ func TestPushRiskHardeningAndFlagLikeRemote(t *testing.T) {
 		t.Fatalf("expected nil/empty for flag-like remote --push, got %v", urls)
 	}
 
-	// Negative refspec must not trigger wildcard_push_refspec.
+	// Negative refspec and unrelated branch name must not trigger wildcard or explicit archive warnings.
 	runGitTest(t, dir, env, "config", "--add", "remote.origin.push", "^refs/heads/forge-history")
+	runGitTest(t, dir, env, "config", "--add", "remote.origin.push", "refs/heads/forge-history-dev:refs/heads/forge-history-dev")
 	for _, r := range st.InspectPushRisks(ctx) {
-		if r.Kind == "wildcard_push_refspec" {
-			t.Fatalf("negative refspec wrongly flagged as wildcard: %+v", r)
+		if r.Kind == "wildcard_push_refspec" || r.Kind == "explicit_archive_push_refspec" {
+			t.Fatalf("unrelated or negative refspec wrongly flagged: %+v", r)
 		}
 	}
 

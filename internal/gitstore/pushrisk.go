@@ -65,7 +65,7 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 						Kind:    "wildcard_push_refspec",
 						Message: fmt.Sprintf("remote %q has broad push refspec %q that may include forge-history", remote, spec),
 					})
-				} else if strings.Contains(spec, "forge-history") {
+				} else if refspecTargetsArchive(spec) {
 					risks = append(risks, PushRisk{
 						Remote:  remote,
 						Kind:    "explicit_archive_push_refspec",
@@ -129,6 +129,18 @@ func (s *Store) InspectPushRiskWarnings(ctx context.Context) []string {
 		out = append(out, r.Message)
 	}
 	return out
+}
+
+func refspecTargetsArchive(spec string) bool {
+	s := strings.TrimPrefix(spec, "+")
+	src, dst, hasColon := strings.Cut(s, ":")
+	match := func(ref string) bool {
+		return ref == "forge-history" || ref == "refs/heads/forge-history"
+	}
+	if hasColon {
+		return match(src) || match(dst)
+	}
+	return match(s)
 }
 
 func getRemoteURLs(ctx context.Context, s *Store, remote string, push bool) []string {
