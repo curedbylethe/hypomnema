@@ -443,7 +443,7 @@ func validateManifestNestedRaw(raw []byte) error {
 		return fmt.Errorf("coverage: %w", err)
 	}
 	for fam, entry := range cov {
-		if err := CheckRequiredKeys(entry, []string{"mode", "stored", "recovered_gaps"}, []string{"mode", "stored", "recovered_gaps"}); err != nil {
+		if err := CheckRequiredKeys(entry, []string{"mode", "stored", "recovered_gaps"}, []string{"mode", "stored", "recovered_gaps", "scanned_parent_numbers"}); err != nil {
 			return fmt.Errorf("coverage.%s: %w", fam, err)
 		}
 	}
@@ -470,6 +470,14 @@ func validatePullNestedRaw(raw []byte) error {
 	for _, refName := range []string{"base", "head"} {
 		if err := CheckRequiredKeys(top[refName], []string{"ref", "sha", "label", "repo"}, []string{"ref", "sha", "label"}); err != nil {
 			return fmt.Errorf("%s: %w", refName, err)
+		}
+		var gitRef map[string]json.RawMessage
+		if err := json.Unmarshal(top[refName], &gitRef); err == nil {
+			if repoRaw, ok := gitRef["repo"]; ok && !bytes.Equal(bytes.TrimSpace(repoRaw), []byte("null")) {
+				if err := CheckRequiredKeys(repoRaw, []string{"id", "full_name", "private"}, []string{"id", "full_name", "private"}); err != nil {
+					return fmt.Errorf("%s.repo: %w", refName, err)
+				}
+			}
 		}
 	}
 	if err := CheckRequiredKeys(top["provider"], []string{"issue_id"}, []string{"issue_id"}); err != nil {

@@ -128,6 +128,12 @@ func TestMarkdownCompleteTranscriptAndSanitization(t *testing.T) {
 		"[![alt](https://evil.example/img.png)](javascript:alert(1))",
 		"> [click][evil]",
 		"> [evil]: javascript:alert(1)",
+		">\t[evil2]: javascript:alert(1)",
+		">\t# Tab Heading",
+		"[click][a\\]b]",
+		"[a\\]b]: javascript:alert(1)",
+		"[multi\nline](javascript:alert(1))",
+		"![tracker\nalt](https://evil.example/pixel.png)",
 		"> # Fake Heading",
 		"- # List Heading",
 		"Setext Title",
@@ -143,8 +149,10 @@ func TestMarkdownCompleteTranscriptAndSanitization(t *testing.T) {
 		"javascript&colon;",
 		"javascript\\:",
 		"![tracker [1]]",
+		"![tracker",
 		"![alt](",
 		"> # Fake Heading",
+		">\t# Tab Heading",
 		"- # List Heading",
 		"\n===\n",
 		"\u009b",
@@ -243,6 +251,39 @@ func TestStrictJSONCodecAndAdditiveFields(t *testing.T) {
 	// Nested case-insensitive collision rejected.
 	if _, err := DecodeStrict([]byte(`{"format_version":1,"origin":{"PROVIDER":"github"}}`), &m); !errors.Is(err, ErrValidation) {
 		t.Fatalf("expected ErrValidation for nested wrong-case key, got %v", err)
+	}
+	// Also verify Unicode long-s fold collision, slice/omitted-struct/extra-coverage additive loss,
+	// scanned_parent_numbers: null, and repo missing private.
+	var mLongS Manifest
+	if _, err := DecodeStrict([]byte(`{"format_version":1,"origin":{"repository_id":"123","repoſitory_id":"999","slug":"acme/widget","ſlug":"evil/repo"}}`), &mLongS); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for Unicode long-s key fold collision, got %v", err)
+	}
+	if err := CheckAdditivePreservationForType(
+		[]byte(`{"format_version":1,"unconfirmed":[{"path":"issues/17/record.json","x_probe":"410"}]}`),
+		[]byte(`{"format_version":1,"unconfirmed":[{"path":"issues/17/record.json"}]}`),
+		reflect.TypeOf(Manifest{}),
+	); !errors.Is(err, ErrAdditiveFieldLoss) {
+		t.Fatalf("expected ErrAdditiveFieldLoss for dropped slice element additive field, got %v", err)
+	}
+	if err := CheckAdditivePreservationForType(
+		[]byte(`{"format_version":1,"provider":{"x_future":"keep"}}`),
+		[]byte(`{"format_version":1}`),
+		reflect.TypeOf(Issue{}),
+	); !errors.Is(err, ErrAdditiveFieldLoss) {
+		t.Fatalf("expected ErrAdditiveFieldLoss for omitted optional struct with unknown key, got %v", err)
+	}
+	if err := CheckAdditivePreservationForType(
+		[]byte(`{"format_version":1,"coverage":{"discussions":{"mode":"full","stored":0,"recovered_gaps":0}}}`),
+		[]byte(`{"format_version":1,"coverage":{}}`),
+		reflect.TypeOf(Manifest{}),
+	); !errors.Is(err, ErrAdditiveFieldLoss) {
+		t.Fatalf("expected ErrAdditiveFieldLoss for dropped extra coverage family, got %v", err)
+	}
+	if err := validateManifestNestedRaw([]byte(`{"producer":{"name":"h","version":"1"},"origin":{"provider":"github","instance":"github.com","repository_id":"1","owner_id":"1","slug":"a/b","visibility":"public"},"access":{"class":"fixture","features":{"has_issues":true,"has_pull_requests":true}},"run":{"mode":"full","start":"2026-12-18T10:00:00Z","end":"2026-12-18T10:00:00Z","overlap_seconds":0},"coverage":{"issues":{"mode":"full","stored":0,"recovered_gaps":0,"scanned_parent_numbers":null}},"unconfirmed":[],"limitations":[],"markdown":{"mode":"complete_transcript"}}`)); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for scanned_parent_numbers: null, got %v", err)
+	}
+	if err := validatePullNestedRaw([]byte(`{"base":{"ref":"main","sha":"b","label":"a:main","repo":{"id":"1","full_name":"a/b"}},"head":{"ref":"f","sha":"c","label":"f","repo":null},"provider":{"issue_id":"2"}}`)); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for repo missing private, got %v", err)
 	}
 	// filters: null rejected by validateManifestNestedRaw.
 	if err := validateManifestNestedRaw([]byte(`{"producer":{"name":"h","version":"1"},"origin":{"provider":"github","instance":"github.com","repository_id":"1","owner_id":"1","slug":"a/b","visibility":"public"},"access":{"class":"fixture","features":{"has_issues":true,"has_pull_requests":true}},"run":{"mode":"full","start":"2026-12-18T10:00:00Z","end":"2026-12-18T10:00:00Z","overlap_seconds":0,"filters":null},"coverage":{},"unconfirmed":[],"limitations":[],"markdown":{"mode":"complete_transcript"}}`)); !errors.Is(err, ErrValidation) {
