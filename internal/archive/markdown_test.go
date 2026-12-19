@@ -138,3 +138,72 @@ func TestFormatCodeSpanAndRenderedMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestTranscriptEnrichmentsAndRootCatalog(t *testing.T) {
+	snap, err := LoadFixtureDir("testdata/v1_baseline")
+	if err != nil {
+		t.Fatalf("LoadFixtureDir: %v", err)
+	}
+	// Mark an issue comment, PR comment, and inline comment as edited, and inline comment as unconfirmed.
+	snap.IssueComments[0].UpdatedAt = "2026-12-18T11:00:00Z"
+	snap.IssueComments[1].UpdatedAt = "2026-12-18T11:05:00Z"
+	snap.ReviewComments[0].UpdatedAt = "2026-12-18T11:10:00Z"
+	snap.Manifest.Unconfirmed = []UnconfirmedRecord{{
+		Path:     PullReviewCommentPath(42, snap.ReviewComments[0].ID),
+		Since:    "2026-12-18T10:00:00Z",
+		LastSeen: "2026-12-18T09:00:00Z",
+		Reason:   "probe_unavailable",
+		Evidence: "HTTP 404",
+	}}
+	// Use hostile label/milestone characters to verify escaping in root catalog.
+	snap.Labels[0].Name = "bug`[1]<script>"
+	snap.Milestones[0].Title = "v1.0`<b>"
+	revCov := snap.Manifest.Coverage["reviews"]
+	scanned, known := 1, 3
+	revCov.ParentsScanned = &scanned
+	revCov.KnownParents = &known
+	snap.Manifest.Coverage["reviews"] = revCov
+
+	tree, err := RenderTree(snap)
+	if err != nil {
+		t.Fatalf("RenderTree: %v", err)
+	}
+	if _, _, err := ParseAndValidateTree(tree); err != nil {
+		t.Fatalf("ParseAndValidateTree: %v", err)
+	}
+
+	root := string(tree["README.md"])
+	for _, want := range []string{
+		"2 (1/3 parents)",
+		"## Labels",
+		"labels/" + snap.Labels[0].ID + ".json",
+		"## Milestones",
+		"milestones/" + snap.Milestones[0].ID + ".json",
+		"git log -p forge-history -- pulls/<N>/record.json",
+		"git ls-tree -r --name-only forge-history -- pulls/<N>/",
+	} {
+		if !strings.Contains(root, want) {
+			t.Errorf("root README missing %q\n--- got ---\n%s", want, root)
+		}
+	}
+	for _, forbid := range []string{"<script>", "<b>"} {
+		if strings.Contains(root, forbid) {
+			t.Errorf("root README leaked raw HTML %q", forbid)
+		}
+	}
+
+	issueMD := string(tree["issues/17/README.md"])
+	if !strings.Contains(issueMD, ", updated `2026-12-18T11:00:00Z`") {
+		t.Errorf("issue transcript missing edited timestamp:\n%s", issueMD)
+	}
+	pullMD := string(tree["pulls/42/README.md"])
+	for _, want := range []string{
+		", updated `2026-12-18T11:05:00Z`",
+		", updated `2026-12-18T11:10:00Z`",
+		"**Unconfirmed** (`probe_unavailable`: HTTP 404)",
+	} {
+		if !strings.Contains(pullMD, want) {
+			t.Errorf("pull transcript missing %q\n--- got ---\n%s", want, pullMD)
+		}
+	}
+}

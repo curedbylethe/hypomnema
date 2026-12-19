@@ -543,7 +543,11 @@ func RenderRootREADME(s *Snapshot) []byte {
 		if cov.ExclusionReason != nil {
 			excl = EscapeInlineText(*cov.ExclusionReason)
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %d | %s | %s | %d | %s |\n", fam, formatCodeSpan(cov.Mode), cov.Stored, cp, lf, cov.RecoveredGaps, excl)
+		storedStr := fmt.Sprintf("%d", cov.Stored)
+		if cov.ParentsScanned != nil && cov.KnownParents != nil {
+			storedStr = fmt.Sprintf("%d (%d/%d parents)", cov.Stored, *cov.ParentsScanned, *cov.KnownParents)
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %d | %s |\n", fam, formatCodeSpan(cov.Mode), storedStr, cp, lf, cov.RecoveredGaps, excl)
 	}
 	b.WriteString("\n")
 
@@ -594,10 +598,35 @@ func RenderRootREADME(s *Snapshot) []byte {
 		b.WriteString("\n")
 	}
 
+	b.WriteString("## Labels\n\n")
+	if len(s.Labels) == 0 {
+		b.WriteString("_None archived._\n\n")
+	} else {
+		for _, l := range s.Labels {
+			fmt.Fprintf(&b, "- [%s](labels/%s.json) (id %s, color %s)\n",
+				EscapeInlineText(l.Name), l.ID, formatCodeSpan(l.ID), formatCodeSpan(l.Color))
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## Milestones\n\n")
+	if len(s.Milestones) == 0 {
+		b.WriteString("_None archived._\n\n")
+	} else {
+		for _, ms := range s.Milestones {
+			fmt.Fprintf(&b, "- [#%d %s](milestones/%s.json) (%s, id %s)\n",
+				ms.Number, EscapeInlineText(ms.Title), ms.ID, formatCodeSpan(ms.State), formatCodeSpan(ms.ID))
+		}
+		b.WriteString("\n")
+	}
+
 	b.WriteString("## Offline Inspection\n\n")
 	b.WriteString("```sh\n")
 	b.WriteString("git show forge-history:README.md\n")
+	b.WriteString("git show forge-history:pulls/<N>/README.md\n")
+	b.WriteString("git ls-tree -r --name-only forge-history -- pulls/<N>/\n")
 	b.WriteString("git grep -n -i -F 'term' forge-history -- '*.json'\n")
+	b.WriteString("git log -p forge-history -- pulls/<N>/record.json\n")
 	b.WriteString("git log -p forge-history -- manifest.json\n")
 	b.WriteString("```\n")
 	return []byte(b.String())
@@ -688,7 +717,11 @@ func RenderIssueREADME(s *Snapshot, iss *Issue) []byte {
 	}
 	for _, c := range comments {
 		rel := fmt.Sprintf("comments/%s.json", c.ID)
-		fmt.Fprintf(&b, "### Comment %s — %s (%s)\n\n", formatCodeSpan(c.ID), formatActor(c.Author), formatCodeSpan(c.CreatedAt))
+		tsLine := formatCodeSpan(c.CreatedAt)
+		if c.UpdatedAt != c.CreatedAt {
+			tsLine += fmt.Sprintf(", updated %s", formatCodeSpan(c.UpdatedAt))
+		}
+		fmt.Fprintf(&b, "### Comment %s — %s (%s)\n\n", formatCodeSpan(c.ID), formatActor(c.Author), tsLine)
 		fmt.Fprintf(&b, "Canonical JSON: [%s](%s)", formatCodeSpan(rel), rel)
 		if u, ok := unconfirmed[fmt.Sprintf("issues/%d/%s", iss.Number, rel)]; ok {
 			fmt.Fprintf(&b, " | **Unconfirmed** (%s: %s)", formatCodeSpan(u.Reason), EscapeInlineText(u.Evidence))
@@ -783,7 +816,11 @@ func RenderPullREADME(s *Snapshot, pr *PullRequest) []byte {
 			if entry.comment != nil {
 				c := entry.comment
 				rel := fmt.Sprintf("comments/%s.json", c.ID)
-				fmt.Fprintf(&b, "### Comment %s — %s (%s)\n\n", formatCodeSpan(c.ID), formatActor(c.Author), formatCodeSpan(c.CreatedAt))
+				tsLine := formatCodeSpan(c.CreatedAt)
+				if c.UpdatedAt != c.CreatedAt {
+					tsLine += fmt.Sprintf(", updated %s", formatCodeSpan(c.UpdatedAt))
+				}
+				fmt.Fprintf(&b, "### Comment %s — %s (%s)\n\n", formatCodeSpan(c.ID), formatActor(c.Author), tsLine)
 				fmt.Fprintf(&b, "Canonical JSON: [%s](%s)", formatCodeSpan(rel), rel)
 				if u, ok := unconfirmed[fmt.Sprintf("pulls/%d/%s", pr.Number, rel)]; ok {
 					fmt.Fprintf(&b, " | **Unconfirmed** (%s: %s)", formatCodeSpan(u.Reason), EscapeInlineText(u.Evidence))
@@ -873,13 +910,20 @@ func RenderPullREADME(s *Snapshot, pr *PullRequest) []byte {
 		}
 		for _, rc := range threads[rid] {
 			rel := fmt.Sprintf("review-comments/%s.json", rc.ID)
-			fmt.Fprintf(&b, "#### Inline Comment %s — %s (%s)\n\n", formatCodeSpan(rc.ID), formatActor(rc.Author), formatCodeSpan(rc.CreatedAt))
+			tsLine := formatCodeSpan(rc.CreatedAt)
+			if rc.UpdatedAt != rc.CreatedAt {
+				tsLine += fmt.Sprintf(", updated %s", formatCodeSpan(rc.UpdatedAt))
+			}
+			fmt.Fprintf(&b, "#### Inline Comment %s — %s (%s)\n\n", formatCodeSpan(rc.ID), formatActor(rc.Author), tsLine)
 			fmt.Fprintf(&b, "Canonical JSON: [%s](%s)", formatCodeSpan(rel), rel)
 			if rc.ReviewID != nil {
 				fmt.Fprintf(&b, " | Review: [%s](reviews/%s.json)", formatCodeSpan(*rc.ReviewID), *rc.ReviewID)
 			}
 			if rc.InReplyToID != nil {
 				fmt.Fprintf(&b, " | Reply to: [%s](review-comments/%s.json)", formatCodeSpan(*rc.InReplyToID), *rc.InReplyToID)
+			}
+			if u, ok := unconfirmed[PullReviewCommentPath(pr.Number, rc.ID)]; ok {
+				fmt.Fprintf(&b, " | **Unconfirmed** (%s: %s)", formatCodeSpan(u.Reason), EscapeInlineText(u.Evidence))
 			}
 			b.WriteString("\n\n")
 			b.WriteString(formatBody(rc.Body))
