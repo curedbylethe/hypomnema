@@ -55,13 +55,13 @@ func initTestRepo(t *testing.T) (string, []string) {
 
 func TestParseRemoteURLAndResolveSource(t *testing.T) {
 	valid := map[string]string{
-		"https://github.com/acme/widget.git":          "acme/widget",
-		"https://github.com/acme/widget":              "acme/widget",
-		"https://user:secret@github.com/acme/widget":  "acme/widget",
-		"ssh://git@github.com/acme/widget.git":        "acme/widget",
-		"ssh://git@github.com:22/acme/widget.git":     "acme/widget",
-		"git@github.com:acme/widget.git":              "acme/widget",
-		"git@GitHub.com:acme/widget":                  "acme/widget",
+		"https://github.com/acme/widget.git":         "acme/widget",
+		"https://github.com/acme/widget":             "acme/widget",
+		"https://user:secret@github.com/acme/widget": "acme/widget",
+		"ssh://git@github.com/acme/widget.git":       "acme/widget",
+		"ssh://git@github.com:22/acme/widget.git":    "acme/widget",
+		"git@github.com:acme/widget.git":             "acme/widget",
+		"git@GitHub.com:acme/widget":                 "acme/widget",
 	}
 	for raw, want := range valid {
 		got, err := ParseRemoteURL(raw)
@@ -110,6 +110,10 @@ func TestParseRemoteURLAndResolveSource(t *testing.T) {
 	if _, err := ResolveSource(ctx, st, SourceOptions{}, nil); err == nil {
 		t.Fatal("expected error without origin or manifest")
 	}
+	// Explicit --repo works when origin is absent.
+	if src, err := ResolveSource(ctx, st, SourceOptions{Repo: "acme/widget"}, nil); err != nil || src.Slug != "acme/widget" || src.SourceKind != "repo_flag" {
+		t.Fatalf("expected explicit repo selection without origin, got %+v err=%v", src, err)
+	}
 	// Manifest fallback works when origin is absent.
 	prev := &archive.Origin{Slug: "acme/widget", Aliases: []string{"acme/old-widget"}}
 	src, err := ResolveSource(ctx, st, SourceOptions{}, prev)
@@ -137,6 +141,14 @@ func TestParseRemoteURLAndResolveSource(t *testing.T) {
 	// Alias recorded in manifest matches origin without mismatch flag.
 	if _, err := ResolveSource(ctx, st, SourceOptions{Repo: "acme/old-widget"}, prev); err != nil {
 		t.Fatalf("expected alias match to succeed, got %v", err)
+	}
+	// Ambiguous origin fetch URLs must not be silently bypassed by --repo.
+	runGit("remote", "set-url", "--add", "origin", "https://github.com/acme/other.git")
+	if _, err := ResolveSource(ctx, st, SourceOptions{Repo: "acme/widget"}, nil); !errors.Is(err, ErrSourceMismatch) {
+		t.Fatalf("expected ambiguous origin lookup error, got %v", err)
+	}
+	if src, err := ResolveSource(ctx, st, SourceOptions{Repo: "acme/widget", AllowSourceMismatch: true}, nil); err != nil || src.Slug != "acme/widget" {
+		t.Fatalf("expected explicit override to allow selected repo, got %+v err=%v", src, err)
 	}
 }
 
