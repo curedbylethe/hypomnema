@@ -73,6 +73,7 @@ Required coverage keys: `issues`, `pulls`, `issue_comments`, `reviews`, `review_
   - Full reconciliation preserves original `since`/`last_seen` timestamps when retaining already-unconfirmed records, upgrades `absent_in_full_scan` to more specific probe findings (`provider_deleted_410`, `transferred`, `probe_unavailable`), and removes entries upon re-observation.
 - **Metadata-only patch preservation:** When refreshing a pull request that already holds a `change.patch` artifact, existing patch bytes and metadata are retained and `provider.patch.state` flips to `stale` whenever `base.sha` or `head.sha` changes.
 - **Partial review coverage limitation:** Incremental runs that scan only affected PR reviews add `partial_review_coverage_since_last_full` to `limitations` until the next full reconciliation.
+- **Provider comment count discrepancy:** When a parent's refreshed REST `comments` count exceeds collected comments and both non-capped `/issues/{N}/comments` and `/issues/{N}/timeline` corroborate no missing `"commented"` event ID, `provider_comment_count_discrepancy` is recorded in `limitations` until a clean full reconciliation of `issue_comments`.
 
 ## Relational validation
 

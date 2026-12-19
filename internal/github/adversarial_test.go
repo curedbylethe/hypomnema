@@ -1515,4 +1515,28 @@ func TestAdversarialStaleCommentCounterTimelineCorroboration(t *testing.T) {
 	if _, err := CollectBaseline(ctx, cSmall, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrPaginationTruncated) {
 		t.Fatalf("expected ErrPaginationTruncated on capped per-parent comments page, got %v", err)
 	}
+
+	// (d) Null id on non-commented event succeeds; null/missing id on commented event fails closed.
+	m.issueCmts = nil
+	m.issues[0].Comments = 6
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/17/timeline" {
+			m.writeJSON(w, http.StatusOK, []map[string]any{{"event": "labeled", "id": nil}})
+			return true
+		}
+		return false
+	}
+	if res, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); err != nil || !hasLim(res.Snapshot, "provider_comment_count_discrepancy") {
+		t.Fatalf("expected null id on non-commented event to succeed, got res=%v err=%v", res, err)
+	}
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/repos/acme/widget/issues/17/timeline" {
+			m.writeJSON(w, http.StatusOK, []map[string]any{{"event": "commented", "id": nil}})
+			return true
+		}
+		return false
+	}
+	if _, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrPaginationTruncated) {
+		t.Fatalf("expected ErrPaginationTruncated on null commented event id, got %v", err)
+	}
 }
