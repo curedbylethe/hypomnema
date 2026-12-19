@@ -37,7 +37,8 @@ Display numbers (`issues/<number>`, `pulls/<number>`) make offline browsing read
 ## Additive v1 field preservation
 
 - Unknown top-level JSON fields on v1 manifests and records are captured on decode and preserved deterministically in sorted order on rewrite.
-- `CheckTreeAdditivePreservation` fails closed if rewriting a manifest or record would drop any unknown additive top-level field from the previous tip.
+- `CheckTreeAdditivePreservation` compares top-level and nested objects recursively and fails closed if rewriting a manifest or record would drop any unknown additive field from the previous tip.
+- Strict decoding rejects lone UTF-16 surrogate escapes (`\uD800`–`\uDFFF`), case-insensitive collisions with known schema keys, omitted required fields, and `null` on non-nullable fields.
 - Unsupported `format_version` values fail closed with `ErrUnsupportedVersion`.
 
 ## Identities and record families
@@ -93,11 +94,10 @@ Canonical JSON remains the single machine-readable source of truth. Generated Ma
 
 All archived prose is treated as untrusted input:
 
-- Strips NUL, C0 controls (preserving `\n` and `\t` in bodies), and Unicode bidi overrides/isolates (`U+202A`–`U+202E`, `U+2066`–`U+2069`, `U+061C`, `U+200E`, `U+200F`).
+- Strips NUL, C0 controls (preserving `\n` and `\t` in bodies), C1 controls (`U+007F`–`U+009F`), and Unicode bidi overrides/isolates (`U+202A`–`U+202E`, `U+2066`–`U+2069`, `U+061C`, `U+200E`, `U+200F`).
 - Escapes `<` and `>` outside fenced code blocks (neutralizing raw HTML, scripts, comments, and autolinks).
-- Replaces inline images (`![alt](url)`) and reference images (`![alt][ref]`) with inert omitted markers.
-- Neutralizes reference-style link/image definitions (`[ref]: ...`).
-- Strips dangerous link schemes (`javascript:`, `vbscript:`, `data:`, `file:`) ignoring embedded whitespace/control characters, including links wrapped across lines.
-- Demotes ATX headings (`#` to `####`, capped at `######`).
+- Uses a bracket-balanced scanner to replace inline images (`![alt](url)`) and reference images (`![alt][ref]`) with inert omitted markers, including images nested inside links or with nested brackets in alt text.
+- Neutralizes reference-style link/image definitions (`[ref]: ...`) and ATX/Setext headings inside top-level, blockquote, and list containers.
+- Strips dangerous link schemes (`javascript:`, `vbscript:`, `data:`, `file:`) after decoding HTML character references and backslash escapes, ignoring embedded whitespace/control characters, including links wrapped across lines.
 - Auto-closes unclosed fenced code blocks at EOF and expands diff-hunk backtick fences past any embedded backtick run.
 - Verification checks all generated Markdown files byte-for-byte.

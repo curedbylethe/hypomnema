@@ -354,18 +354,23 @@ func classifyCommitError(err error) error {
 }
 
 func classifyRefTxError(err error, stderr string) error {
-	msg := strings.ToLower(err.Error() + " " + stderr)
+	trimmedErr := strings.TrimSpace(stderr)
+	wrapped := err
+	if trimmedErr != "" {
+		wrapped = fmt.Errorf("%v (stderr: %s)", err, trimmedErr)
+	}
+	msg := strings.ToLower(wrapped.Error())
 	switch {
 	case strings.Contains(msg, "hook declined") || strings.Contains(msg, "reference-transaction"):
-		return fmt.Errorf("%w: %v", ErrHookRejected, err)
+		return fmt.Errorf("%w: %v", ErrHookRejected, wrapped)
 	case strings.Contains(msg, ".lock"):
-		return fmt.Errorf("%w: %v", ErrLockContention, err)
+		return fmt.Errorf("%w: %v", ErrLockContention, wrapped)
 	case strings.Contains(msg, "is at ") || strings.Contains(msg, "cannot lock ref") || strings.Contains(msg, "already exists"):
 		if strings.Contains(msg, "file exists") || strings.Contains(msg, "unable to create") {
-			return fmt.Errorf("%w: %v", ErrLockContention, err)
+			return fmt.Errorf("%w: %v", ErrLockContention, wrapped)
 		}
-		return fmt.Errorf("%w: %v", ErrConcurrentModification, err)
+		return fmt.Errorf("%w: %v", ErrConcurrentModification, wrapped)
 	default:
-		return err
+		return wrapped
 	}
 }

@@ -50,7 +50,7 @@ Before writing, `Publish` verifies:
    - Send `commit`, wait for `commit: ok`, and read back `refs/heads/forge-history`.
 6. On failure, close `stdin` and wait for child exit before reading `stderr` and classifying errors (`ErrHookRejected`, `ErrConcurrentModification`, `ErrLockContention`).
 7. On lost commit acknowledgment, re-read `refs/heads/forge-history` and treat the write as succeeded only if it points to the candidate commit or a descendant.
-8. Both filesystem hooks and named config `reference-transaction` hooks are respected. Stale `.lock` files are never deleted automatically.
+8. Both filesystem hooks and named config `reference-transaction` hooks (Git 2.54+) are respected. Stale `.lock` files are never deleted automatically.
 
 ## Offline verification
 

@@ -105,8 +105,16 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 		return fmt.Errorf("%w: repository HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
 	}
 	if s.GitDir != s.CommonDir {
-		if out, wtErr := s.runWithWorktree(ctx, s.GitDir, "symbolic-ref", "-q", "HEAD"); wtErr == nil && strings.TrimSpace(string(out)) == archive.ArchiveRef {
-			return fmt.Errorf("%w: worktree HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
+		out, wtErr := s.runWithWorktree(ctx, s.GitDir, "symbolic-ref", "-q", "HEAD")
+		if wtErr == nil {
+			if strings.TrimSpace(string(out)) == archive.ArchiveRef {
+				return fmt.Errorf("%w: worktree HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
+			}
+		} else {
+			var exitErr *exec.ExitError
+			if !(errors.As(wtErr, &exitErr) && exitErr.ExitCode() == 1) {
+				return fmt.Errorf("check worktree HEAD: %w", wtErr)
+			}
 		}
 	}
 
@@ -125,8 +133,15 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 		// Double-check unborn HEAD inside linked worktree when porcelain omits branch.
 		out, wtErr := runCmd(ctx, s.GitBin, s.BaseEnv, "", nil,
 			"--no-replace-objects", "--no-lazy-fetch", "-C", wt.Path, "symbolic-ref", "-q", "HEAD")
-		if wtErr == nil && strings.TrimSpace(string(out)) == archive.ArchiveRef {
-			return fmt.Errorf("%w: worktree %s HEAD targets %s", ErrBranchCheckedOut, wt.Path, archive.ArchiveRef)
+		if wtErr == nil {
+			if strings.TrimSpace(string(out)) == archive.ArchiveRef {
+				return fmt.Errorf("%w: worktree %s HEAD targets %s", ErrBranchCheckedOut, wt.Path, archive.ArchiveRef)
+			}
+		} else {
+			var exitErr *exec.ExitError
+			if !(errors.As(wtErr, &exitErr) && exitErr.ExitCode() == 1) {
+				return fmt.Errorf("check worktree %s HEAD: %w", wt.Path, wtErr)
+			}
 		}
 	}
 	return nil

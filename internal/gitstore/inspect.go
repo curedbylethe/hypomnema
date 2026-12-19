@@ -104,6 +104,11 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 		PushRisks:   s.InspectPushRisks(ctx),
 	}
 
+	if isSym, target, symErr := s.IsSymbolicRef(ctx, archive.ArchiveRef); symErr != nil {
+		return rep, symErr
+	} else if isSym {
+		return rep, fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
+	}
 	localTip, hasLocal, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
 	if err != nil {
 		return nil, err
@@ -111,10 +116,11 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	rep.LocalTip = localTip
 	rep.HasLocal = hasLocal
 
-	remotes, remErr := s.DiscoverRemoteArchives(ctx)
-	if remErr == nil {
-		rep.RemoteArchives = remotes
+	remotes, err := s.DiscoverRemoteArchives(ctx)
+	if err != nil {
+		return rep, err
 	}
+	rep.RemoteArchives = remotes
 
 	switch {
 	case hasLocal && len(remotes) == 0:
@@ -131,8 +137,14 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 			if rc.OID == localTip {
 				continue
 			}
-			localAnc, _ := s.IsAncestor(ctx, localTip, rc.OID)
-			remoteAnc, _ := s.IsAncestor(ctx, rc.OID, localTip)
+			localAnc, err := s.IsAncestor(ctx, localTip, rc.OID)
+			if err != nil {
+				return rep, err
+			}
+			remoteAnc, err := s.IsAncestor(ctx, rc.OID, localTip)
+			if err != nil {
+				return rep, err
+			}
 			if localAnc {
 				rep.SyncState = "local_behind"
 				break

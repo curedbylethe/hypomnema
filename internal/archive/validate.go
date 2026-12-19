@@ -37,6 +37,7 @@ var (
 
 // Canonicalize sorts all unordered sets deterministically without altering ordered sequences.
 func (s *Snapshot) Canonicalize() {
+	// In RenderTree/Canonicalize callers construct snapshots programmatically; ensure nil slices become empty arrays only after parseTree checks raw JSON.
 	sort.Strings(s.Manifest.Origin.Aliases)
 	sort.Strings(s.Manifest.Limitations)
 	sort.Slice(s.Manifest.Unconfirmed, func(i, j int) bool {
@@ -595,6 +596,14 @@ func (s *Snapshot) Validate() error {
 			return err
 		}
 	}
+	for fam, cov := range s.Manifest.Coverage {
+		if _, isReq := actualCounts[fam]; isReq {
+			continue
+		}
+		if err := validateCoverageFamily(fam, cov, s.Manifest.Run.Mode, runStart, cov.Stored); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -658,8 +667,16 @@ func validateManifest(m *Manifest) error {
 	if m.Coverage == nil {
 		return fmt.Errorf("%w: manifest.coverage is required", ErrValidation)
 	}
-	if _, forbidden := m.Extra["complete"]; forbidden {
-		return fmt.Errorf("%w: manifest must not contain global 'complete' field", ErrValidation)
+	for k := range m.Extra {
+		if strings.EqualFold(k, "complete") {
+			return fmt.Errorf("%w: manifest must not contain global 'complete' field", ErrValidation)
+		}
+	}
+	if m.Unconfirmed == nil {
+		return fmt.Errorf("%w: manifest.unconfirmed must be an array", ErrValidation)
+	}
+	if m.Limitations == nil {
+		return fmt.Errorf("%w: manifest.limitations must be an array", ErrValidation)
 	}
 	for _, lim := range m.Limitations {
 		if strings.TrimSpace(lim) == "" {
@@ -673,11 +690,29 @@ func validateCoverageFamily(fam string, cov FamilyCoverage, runMode string, runS
 	if err := validateEnum(cov.Mode, "coverage."+fam+".mode", "full", "since", "affected_parents", "excluded"); err != nil {
 		return err
 	}
+	if cov.Stored < 0 {
+		return fmt.Errorf("%w: coverage.%s.stored must be >= 0, got %d", ErrValidation, fam, cov.Stored)
+	}
 	if cov.Stored != actualCount {
 		return fmt.Errorf("%w: coverage.%s.stored is %d, actual record count is %d", ErrValidation, fam, cov.Stored, actualCount)
 	}
 	if cov.RecoveredGaps < 0 {
 		return fmt.Errorf("%w: coverage.%s.recovered_gaps must be >= 0", ErrValidation, fam)
+	}
+	for name, p := range map[string]*int{
+		"pages":           cov.Pages,
+		"seen":            cov.Seen,
+		"parents_scanned": cov.ParentsScanned,
+		"known_parents":   cov.KnownParents,
+	} {
+		if p != nil && *p < 0 {
+			return fmt.Errorf("%w: coverage.%s.%s must be >= 0, got %d", ErrValidation, fam, name, *p)
+		}
+	}
+	for _, num := range cov.ScannedParentNumbers {
+		if num < 1 {
+			return fmt.Errorf("%w: coverage.%s.scanned_parent_numbers contains invalid number %d", ErrValidation, fam, num)
+		}
 	}
 	if cov.Mode == "excluded" {
 		if cov.Checkpoint != nil {

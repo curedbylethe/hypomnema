@@ -385,6 +385,9 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 	}
 	if !res.Changed {
 		fmt.Fprintf(stdout, "No changes; archive tip remains %s\n", res.TipOID)
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stderr, "warning: %s\n", w)
+		}
 		return 0
 	}
 	fmt.Fprintf(stdout, "Published %s (tree %s, subtrees reused=%d, created=%d)\n",

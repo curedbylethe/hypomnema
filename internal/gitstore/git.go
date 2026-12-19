@@ -160,18 +160,24 @@ func runCmd(ctx context.Context, gitBin string, env []string, dir string, stdin 
 	return stdout.Bytes(), nil
 }
 
-// ResolveRefStrict returns the target OID of ref without dereferencing symbolic refs.
-// Returns ("", false, nil) if ref does not exist.
+// ResolveRefStrict returns the target OID of the exact ref without dereferencing symbolic refs
+// or matching ref prefixes. Returns ("", false, nil) if ref does not exist.
 func (s *Store) ResolveRefStrict(ctx context.Context, ref string) (oid string, exists bool, err error) {
-	out, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(objectname)", ref)
+	out, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)\t%(objectname)", ref)
 	if err != nil {
 		return "", false, err
 	}
-	val := strings.TrimSpace(string(out))
-	if val == "" {
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
 		return "", false, nil
 	}
-	return val, true, nil
+	for _, line := range strings.Split(trimmed, "\n") {
+		name, val, ok := strings.Cut(line, "\t")
+		if ok && name == ref {
+			return val, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // IsSymbolicRef reports whether ref is a symbolic ref without dereferencing it.

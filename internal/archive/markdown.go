@@ -2,17 +2,17 @@ package archive
 
 import (
 	"fmt"
+	"html"
 	"regexp"
 	"sort"
 	"strings"
 )
 
 var (
-	inlineImgRe = regexp.MustCompile(`(?s)!\[([^\]]*)\]\(([^)]*)\)`)
-	refImgRe    = regexp.MustCompile(`(?s)!\[([^\]]*)\]\[([^\]]*)\]`)
-	mdLinkRe    = regexp.MustCompile(`(?s)\[([^\]]+)\]\(([^)]*)\)`)
-	refDefRe    = regexp.MustCompile(`^([ ]{0,3})\[([^\]]+)\]:(\s*)(.*)$`)
-	atxHeadRe   = regexp.MustCompile(`^([ ]{0,3})(#{1,6})([ \t]+.*|[ \t]*)$`)
+	refDefRe  = regexp.MustCompile(`^([ ]{0,3})\[([^\]]+)\]:(\s*)(.*)$`)
+	atxHeadRe = regexp.MustCompile(`^([ ]{0,3})(#{1,6})([ \t]+.*|[ \t]*)$`)
+	setextRe  = regexp.MustCompile(`^[ ]{0,3}(=+|-+)[ \t]*$`)
+	listPfxRe = regexp.MustCompile(`^([ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)`)
 )
 
 func isBidiControl(r rune) bool {
@@ -36,7 +36,7 @@ func stripControls(s string, keepNewlineTab bool) string {
 			}
 			continue
 		}
-		if r < 0x20 || r == 0x7F {
+		if r < 0x20 || (r >= 0x7F && r <= 0x9F) {
 			continue
 		}
 		b.WriteRune(r)
@@ -67,11 +67,32 @@ func EscapeInlineText(s string) string {
 	return b.String()
 }
 
+func stripBackslashEscapes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && s[i+1] >= 0x21 && s[i+1] <= 0x7E {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 func hasDangerousScheme(rawURL string) bool {
-	// Strip ASCII whitespace and control characters to catch obfuscated schemes like "java\tscript:".
+	// Decode HTML character references and CommonMark backslash escapes, strip optional <...>,
+	// then strip ASCII whitespace/controls before checking dangerous schemes.
+	decoded := strings.TrimSpace(rawURL)
+	if strings.HasPrefix(decoded, "<") && strings.HasSuffix(decoded, ">") && len(decoded) >= 2 {
+		decoded = decoded[1 : len(decoded)-1]
+	}
+	decoded = stripBackslashEscapes(html.UnescapeString(decoded))
+	if strings.HasPrefix(decoded, "<") && strings.HasSuffix(decoded, ">") && len(decoded) >= 2 {
+		decoded = decoded[1 : len(decoded)-1]
+	}
 	var cleaned strings.Builder
-	for i := 0; i < len(rawURL); i++ {
-		c := rawURL[i]
+	for i := 0; i < len(decoded); i++ {
+		c := decoded[i]
 		if c <= 0x20 || c == 0x7F {
 			continue
 		}
@@ -87,39 +108,138 @@ func hasDangerousScheme(rawURL string) bool {
 		strings.HasPrefix(u, "file:")
 }
 
+// findMatchingBracket finds the index of the ']' closing the '[' at openIdx, supporting balanced nesting.
+func findMatchingBracket(s string, openIdx int) int {
+	depth := 0
+	for i := openIdx; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '[' {
+			depth++
+		} else if s[i] == ']' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// findMatchingParen finds the index of the ')' closing the '(' at openIdx, supporting balanced nesting.
+func findMatchingParen(s string, openIdx int) int {
+	depth := 0
+	for i := openIdx; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '(' {
+			depth++
+		} else if s[i] == ')' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 func neutralizeImagesAndLinks(line string) string {
 	// Escape raw HTML tags, HTML comments, and autolinks.
 	line = strings.ReplaceAll(line, "<", "&lt;")
 	line = strings.ReplaceAll(line, ">", "&gt;")
+	return scanImagesAndLinks(line)
+}
 
-	// Replace inline Markdown images so remote resources never load automatically.
-	line = inlineImgRe.ReplaceAllStringFunc(line, func(m string) string {
-		parts := inlineImgRe.FindStringSubmatch(m)
-		alt := EscapeInlineText(parts[1])
-		url := strings.TrimSpace(parts[2])
-		if hasDangerousScheme(url) {
-			return fmt.Sprintf("[image omitted: %s (unsafe link stripped)]", alt)
+func scanImagesAndLinks(line string) string {
+	// Balanced scanner handles nested brackets in image alt text and link labels.
+	var out strings.Builder
+	for i := 0; i < len(line); {
+		if line[i] == '\\' && i+1 < len(line) {
+			out.WriteByte(line[i])
+			out.WriteByte(line[i+1])
+			i += 2
+			continue
 		}
-		return fmt.Sprintf("[image omitted: %s (%s)]", alt, EscapeInlineText(url))
-	})
-
-	// Replace reference-style images.
-	line = refImgRe.ReplaceAllStringFunc(line, func(m string) string {
-		parts := refImgRe.FindStringSubmatch(m)
-		alt := EscapeInlineText(parts[1])
-		return fmt.Sprintf("[image omitted: %s]", alt)
-	})
-
-	// Strip dangerous schemes inside inline Markdown links.
-	line = mdLinkRe.ReplaceAllStringFunc(line, func(m string) string {
-		parts := mdLinkRe.FindStringSubmatch(m)
-		url := strings.TrimSpace(parts[2])
-		if hasDangerousScheme(url) {
-			return fmt.Sprintf("%s (unsafe link stripped)", EscapeInlineText(parts[1]))
+		// Image: ![alt](url) or ![alt][ref]
+		if line[i] == '!' && i+1 < len(line) && line[i+1] == '[' {
+			closeAlt := findMatchingBracket(line, i+1)
+			if closeAlt > 0 && closeAlt+1 < len(line) {
+				alt := line[i+2 : closeAlt]
+				if line[closeAlt+1] == '(' {
+					closeParen := findMatchingParen(line, closeAlt+1)
+					if closeParen > 0 {
+						url := strings.TrimSpace(line[closeAlt+2 : closeParen])
+						if hasDangerousScheme(url) {
+							fmt.Fprintf(&out, "[image omitted: %s (unsafe link stripped)]", EscapeInlineText(alt))
+						} else {
+							fmt.Fprintf(&out, "[image omitted: %s (%s)]", EscapeInlineText(alt), EscapeInlineText(url))
+						}
+						i = closeParen + 1
+						continue
+					}
+				} else if line[closeAlt+1] == '[' {
+					closeRef := findMatchingBracket(line, closeAlt+1)
+					if closeRef > 0 {
+						fmt.Fprintf(&out, "[image omitted: %s]", EscapeInlineText(alt))
+						i = closeRef + 1
+						continue
+					}
+				}
+			}
 		}
-		return m
-	})
-	return line
+		// Link: [label](url) — neutralize nested images inside label and strip dangerous schemes.
+		if line[i] == '[' {
+			closeLabel := findMatchingBracket(line, i)
+			if closeLabel > 0 && closeLabel+1 < len(line) && line[closeLabel+1] == '(' {
+				closeParen := findMatchingParen(line, closeLabel+1)
+				if closeParen > 0 {
+					label := line[i+1 : closeLabel]
+					url := strings.TrimSpace(line[closeLabel+2 : closeParen])
+					safeLabel := scanImagesAndLinks(label)
+					if hasDangerousScheme(url) {
+						fmt.Fprintf(&out, "%s (unsafe link stripped)", safeLabel)
+					} else {
+						fmt.Fprintf(&out, "[%s](%s)", safeLabel, url)
+					}
+					i = closeParen + 1
+					continue
+				}
+			}
+		}
+		out.WriteByte(line[i])
+		i++
+	}
+	return out.String()
+}
+
+func splitContainerPrefixes(line string) (prefix, rest string) {
+	rest = line
+	for {
+		// Consume optional blockquote marker(s).
+		trimmed := strings.TrimLeft(rest, " ")
+		if len(rest)-len(trimmed) <= 3 && strings.HasPrefix(trimmed, ">") {
+			consume := (len(rest) - len(trimmed)) + 1
+			if consume < len(rest) && rest[consume] == ' ' {
+				consume++
+			}
+			prefix += rest[:consume]
+			rest = rest[consume:]
+			continue
+		}
+		// Consume optional list marker.
+		if m := listPfxRe.FindStringSubmatch(rest); m != nil {
+			prefix += m[1]
+			rest = rest[len(m[1]):]
+			continue
+		}
+		break
+	}
+	return prefix, rest
 }
 
 func parseFenceOpen(line string) (char byte, count int, ok bool) {
@@ -204,22 +324,34 @@ func SanitizeMarkdownBody(s string) string {
 			line += " " + lines[i]
 		}
 
-		if m := refDefRe.FindStringSubmatch(line); m != nil {
-			out = append(out, fmt.Sprintf("%s\\[%s\\]: %s", m[1], EscapeInlineText(m[2]), EscapeInlineText(m[4])))
+		prefix, body := splitContainerPrefixes(line)
+
+		if m := refDefRe.FindStringSubmatch(body); m != nil {
+			dest := EscapeInlineText(m[4])
+			if hasDangerousScheme(m[4]) {
+				dest = "(unsafe link stripped)"
+			}
+			out = append(out, fmt.Sprintf("%s%s\\[%s\\]: %s", prefix, m[1], EscapeInlineText(m[2]), dest))
 			continue
 		}
 
-		if m := atxHeadRe.FindStringSubmatch(line); m != nil {
+		if m := atxHeadRe.FindStringSubmatch(body); m != nil {
 			level := len(m[2]) + 3
 			if level > 6 {
 				level = 6
 			}
 			rest := neutralizeImagesAndLinks(m[3])
-			out = append(out, m[1]+strings.Repeat("#", level)+rest)
+			out = append(out, prefix+m[1]+strings.Repeat("#", level)+rest)
 			continue
 		}
 
-		out = append(out, neutralizeImagesAndLinks(line))
+		// Neutralize Setext heading underlines (=== / ---) following a non-blank text line.
+		if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" && setextRe.MatchString(body) {
+			out = append(out, prefix+"\\"+strings.TrimLeft(body, " "))
+			continue
+		}
+
+		out = append(out, prefix+neutralizeImagesAndLinks(body))
 	}
 
 	if fenceChar != 0 {

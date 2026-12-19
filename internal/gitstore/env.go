@@ -64,6 +64,9 @@ func ValidateInheritedEnv(ctx context.Context, env []string, gitBin string) erro
 			return fmt.Errorf("%w: %s is set", ErrHostileEnvironment, key)
 		}
 		if key == "GIT_EXEC_PATH" {
+			if hasExecPath {
+				return fmt.Errorf("%w: duplicate GIT_EXEC_PATH entries", ErrHostileEnvironment)
+			}
 			hasExecPath = true
 			inheritedExecPath = val
 		}
