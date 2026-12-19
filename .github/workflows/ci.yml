@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+      - name: Verify zero third-party Go dependencies
+        run: |
+          mods=$(go list -m all)
+          echo "$mods"
+          test "$(echo "$mods" | wc -l | tr -d ' ')" -eq 1
+      - name: Run race test suite and vet
+        run: go test -race -count=1 ./... && go vet ./...
+      - name: Verify reproducible cross-platform release build
+        if: runner.os == 'Linux'
+        run: |
+          commit=$(git rev-parse HEAD)
+          go run scripts/build-release.go --version v0.1.0-ci --commit "$commit" --out /tmp/dist-a
+          go run scripts/build-release.go --version v0.1.0-ci --commit "$commit" --out /tmp/dist-b
+          diff -u /tmp/dist-a/SHA256SUMS /tmp/dist-b/SHA256SUMS
+          cat /tmp/dist-a/SHA256SUMS
