@@ -17,6 +17,9 @@ type PublishOptions struct {
 	AcknowledgeDisclosure        bool
 	AllowOwnerOrVisibilityChange bool
 	CommitMessage                string
+	// ExpectedParentOID pins the parent commit OID loaded before collection ("" requires an
+	// uninitialized archive with no local or remote tips). Nil preserves backward compatibility.
+	ExpectedParentOID *string
 	// AfterPrepareHook runs after `update-ref` acknowledges `prepare: ok` and before `commit` is sent.
 	// Returning an error aborts the transaction cleanly (unless the hook killed cmd directly).
 	AfterPrepareHook func(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser) error
@@ -100,10 +103,23 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 			parentOID = winner.OID
 			res.SeededFromRemote = winner.Ref
 		} else {
+			if opts.ExpectedParentOID != nil && *opts.ExpectedParentOID != "" {
+				return res, fmt.Errorf("%w: archive tip moved from %s to <uninitialized> during collection", ErrConcurrentModification, *opts.ExpectedParentOID)
+			}
 			if !opts.AcknowledgeDisclosure {
 				return res, fmt.Errorf("%w: first write creates local branch %s; subsequent broad pushes or mirrors may expose archive history (pass --acknowledge-disclosure)", ErrDisclosureNotAcknowledged, archive.ArchiveRef)
 			}
 			res.Initialized = true
+		}
+	}
+
+	if opts.ExpectedParentOID != nil {
+		if *opts.ExpectedParentOID == "" {
+			if hasLocal || len(remoteCandidates) > 0 {
+				return res, fmt.Errorf("%w: expected uninitialized archive, found existing tip", ErrConcurrentModification)
+			}
+		} else if parentOID != *opts.ExpectedParentOID {
+			return res, fmt.Errorf("%w: archive tip moved from %s to %s during collection", ErrConcurrentModification, *opts.ExpectedParentOID, parentOID)
 		}
 	}
 

@@ -239,3 +239,98 @@ func TestLoadSubtreeMapSingleRecursiveList(t *testing.T) {
 		t.Fatalf("deep blob entry mismatch: %+v", e)
 	}
 }
+
+func TestExpectedParentOIDRemoteURLAndLoadSnapshot(t *testing.T) {
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	st, err := Open(ctx, dir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// Uninitialized LoadSnapshot returns empty oid and nil snapshot.
+	ref, oid, snap, err := st.LoadSnapshot(ctx, "")
+	if err != nil || ref != "refs/heads/forge-history" || oid != "" || snap != nil {
+		t.Fatalf("unexpected uninitialized LoadSnapshot: ref=%q oid=%q snap=%v err=%v", ref, oid, snap, err)
+	}
+
+	// Non-empty ExpectedParentOID fails closed when archive does not exist.
+	stale := "1111111111111111111111111111111111111111"
+	base := loadFixture(t, "v1_baseline")
+	if _, err := st.Publish(ctx, base, PublishOptions{AcknowledgeDisclosure: true, ExpectedParentOID: &stale}); !errors.Is(err, ErrConcurrentModification) {
+		t.Fatalf("expected ErrConcurrentModification for missing archive with non-empty ExpectedParentOID, got %v", err)
+	}
+
+	// Empty ExpectedParentOID succeeds on first write.
+	empty := ""
+	res1, err := st.Publish(ctx, base, PublishOptions{AcknowledgeDisclosure: true, ExpectedParentOID: &empty})
+	if err != nil {
+		t.Fatalf("Publish with empty ExpectedParentOID: %v", err)
+	}
+
+	// Empty ExpectedParentOID fails once local archive exists.
+	inc := loadFixture(t, "v1_incremental")
+	if _, err := st.Publish(ctx, inc, PublishOptions{ExpectedParentOID: &empty}); !errors.Is(err, ErrConcurrentModification) {
+		t.Fatalf("expected ErrConcurrentModification when archive already exists, got %v", err)
+	}
+
+	// Matching ExpectedParentOID succeeds; stale ExpectedParentOID fails.
+	res2, err := st.Publish(ctx, inc, PublishOptions{ExpectedParentOID: &res1.TipOID})
+	if err != nil {
+		t.Fatalf("Publish with matching ExpectedParentOID: %v", err)
+	}
+	if _, err := st.Publish(ctx, base, PublishOptions{ExpectedParentOID: &res1.TipOID}); !errors.Is(err, ErrConcurrentModification) {
+		t.Fatalf("expected ErrConcurrentModification for moved tip, got %v", err)
+	}
+
+	// LoadSnapshot returns validated snapshot and status/verify include APIVersion and Access.
+	ref, oid, loaded, err := st.LoadSnapshot(ctx, "")
+	if err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	if ref != "refs/heads/forge-history" || oid != res2.TipOID || loaded == nil {
+		t.Fatalf("unexpected LoadSnapshot result: ref=%q oid=%q", ref, oid)
+	}
+	status, err := st.Status(ctx, "")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.APIVersion != loaded.Manifest.APIVersion || status.Access == nil || status.Access.Class != loaded.Manifest.Access.Class {
+		t.Fatalf("Status missing API/Access metadata: %+v", status)
+	}
+	ver, err := st.Verify(ctx, "")
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if ver.Origin == nil || ver.Origin.RepositoryID != loaded.Manifest.Origin.RepositoryID || ver.APIVersion != loaded.Manifest.APIVersion || ver.Access == nil {
+		t.Fatalf("Verify missing Origin/API/Access metadata: %+v", ver)
+	}
+
+	// Empty ExpectedParentOID also fails when only a remote-tracking archive exists.
+	remoteDir, remoteEnv := initSourceRepo(t)
+	runGitTest(t, remoteDir, remoteEnv, "fetch", dir, "refs/heads/forge-history:refs/remotes/origin/forge-history")
+	remoteSt, err := Open(ctx, remoteDir, OpenOptions{Env: remoteEnv})
+	if err != nil {
+		t.Fatalf("Open remote repo: %v", err)
+	}
+	if _, err := remoteSt.Publish(ctx, inc, PublishOptions{ExpectedParentOID: &empty}); !errors.Is(err, ErrConcurrentModification) {
+		t.Fatalf("expected ErrConcurrentModification for remote-only archive with empty ExpectedParentOID, got %v", err)
+	}
+	if rRef, rOID, rSnap, err := remoteSt.LoadSnapshot(ctx, ""); err != nil || rRef != "refs/remotes/origin/forge-history" || rOID != res2.TipOID || rSnap == nil {
+		t.Fatalf("LoadSnapshot remote-only failed: ref=%q oid=%q err=%v", rRef, rOID, err)
+	}
+
+	// RemoteURL: single URL, missing remote, ambiguous multi-URL.
+	runGitTest(t, dir, env, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	gotURL, err := st.RemoteURL(ctx, "origin")
+	if err != nil || gotURL != "https://github.com/acme/widget.git" {
+		t.Fatalf("RemoteURL origin: got %q, err=%v", gotURL, err)
+	}
+	if _, err := st.RemoteURL(ctx, "missing"); err == nil {
+		t.Fatal("expected error for missing remote")
+	}
+	runGitTest(t, dir, env, "config", "--add", "remote.origin.url", "https://github.com/acme/other.git")
+	if _, err := st.RemoteURL(ctx, "origin"); err == nil {
+		t.Fatal("expected error for ambiguous multiple fetch URLs")
+	}
+}

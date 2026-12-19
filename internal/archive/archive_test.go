@@ -492,6 +492,49 @@ func TestPathValidation(t *testing.T) {
 	}
 }
 
+func TestValidateAndDecodeJSONStrict(t *testing.T) {
+	// Arrays, objects, and integers exceeding float64 exact precision.
+	var arr []struct {
+		ID json.Number `json:"id"`
+	}
+	if err := DecodeJSONStrict([]byte(`[{"id":9007199254740993123}]`), &arr); err != nil {
+		t.Fatalf("DecodeJSONStrict array: %v", err)
+	}
+	if len(arr) != 1 || arr[0].ID.String() != "9007199254740993123" {
+		t.Fatalf("expected exact >2^53 integer, got %+v", arr)
+	}
+
+	var obj map[string]any
+	if err := DecodeJSONStrict([]byte(`{"ok":true}`), &obj); err != nil {
+		t.Fatalf("DecodeJSONStrict object: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		raw     []byte
+		wantErr error
+	}{
+		{name: "invalid_utf8", raw: []byte{'"', 0xff, '"'}, wantErr: ErrInvalidUTF8},
+		{name: "lone_high_surrogate", raw: []byte(`{"s":"\uD800"}`), wantErr: ErrInvalidUTF8},
+		{name: "lone_low_surrogate", raw: []byte(`{"s":"\uDC00"}`), wantErr: ErrInvalidUTF8},
+		{name: "top_dup_key", raw: []byte(`{"a":1,"a":2}`), wantErr: ErrDuplicateKey},
+		{name: "nested_dup_key", raw: []byte(`[{"x":{"a":1,"a":2}}]`), wantErr: ErrDuplicateKey},
+		{name: "trailing_token", raw: []byte(`{"a":1} {}`), wantErr: ErrInvalidJSON},
+		{name: "truncated", raw: []byte(`{"a":`), wantErr: ErrInvalidJSON},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateJSONStrict(tc.raw); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateJSONStrict(%s): expected %v, got %v", tc.name, tc.wantErr, err)
+			}
+			var out any
+			if err := DecodeJSONStrict(tc.raw, &out); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("DecodeJSONStrict(%s): expected %v, got %v", tc.name, tc.wantErr, err)
+			}
+		})
+	}
+}
+
 func cloneBytesMap(in map[string][]byte) map[string][]byte {
 	out := make(map[string][]byte, len(in))
 	for k, v := range in {
