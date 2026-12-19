@@ -126,12 +126,12 @@ func ValidateScopedURL(rawURL, baseURL, repoID, canonicalSlug string, aliases []
 
 // SimplePageResult holds the result of following a standard Link rel="next" chain.
 type SimplePageResult[T any] struct {
-	Items  []T
-	Pages  int
-	HitCap bool
+	Items []T
+	Pages int
 }
 
 // paginateSimple follows Link rel="next" verbatim with origin/scope checks and cycle detection.
+// HTTP 422 after page 1 fails closed with ErrPaginationTruncated rather than silently returning partial items.
 func paginateSimple[T any](
 	ctx context.Context,
 	c *Client,
@@ -158,8 +158,7 @@ func paginateSimple[T any](
 		if err != nil {
 			var uErr *UnprocessableError
 			if errors.As(err, &uErr) && res.Pages > 0 {
-				res.HitCap = true
-				return res, nil
+				return res, fmt.Errorf("%w: %s hit pagination limit on page %d (%s)", ErrPaginationTruncated, family, res.Pages+1, uErr.Message)
 			}
 			return res, err
 		}
