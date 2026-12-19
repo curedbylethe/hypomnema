@@ -109,7 +109,7 @@ func filterSince(ts, since string) bool {
 	if err1 != nil || err2 != nil {
 		return true
 	}
-	return !t1.Before(t2)
+	return t1.After(t2)
 }
 
 func (m *mockGitHub) handle(w http.ResponseWriter, r *http.Request) {

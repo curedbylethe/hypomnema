@@ -783,6 +783,94 @@ func TestAdversarialBoundaryTimestampTieVerification(t *testing.T) {
 	if len(res.Snapshot.Issues) != 3 {
 		t.Fatalf("expected all 3 tied boundary issues recovered, got %d", len(res.Snapshot.Issues))
 	}
+
+	// Capped boundary verification pages stay fail-closed even when the descending probe finds only a known tie.
+	m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/repos/acme/widget/issues" {
+			return false
+		}
+		if r.URL.Query().Get("direction") == "desc" {
+			m.writeJSON(w, http.StatusOK, []IssueDTO{m.issues[0]})
+			return true
+		}
+		m.writeJSON(w, http.StatusOK, m.issues[:2])
+		return true
+	}
+	if _, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); !errors.Is(err, ErrSaturatedTimestamp) {
+		t.Fatalf("expected ambiguous capped boundary verification to fail closed, got %v", err)
+	}
+}
+
+func TestAdversarialZeroOverlapExclusiveSinceBoundary(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	_, _, _, _, prev := setupBaselineStore(t, m, "tok")
+	checkpoint, err := time.Parse(time.RFC3339, *prev.Manifest.Coverage["issues"].Checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "late"
+	m.issues = append(m.issues, IssueDTO{
+		ID: "9011", Number: 60, URL: m.baseURL() + "/repos/acme/widget/issues/60",
+		Title: "Late at checkpoint", Body: &body, State: "open",
+		User:      &ActorDTO{ID: "1", Login: "a", Type: "User"},
+		CreatedAt: checkpoint.Format(time.RFC3339), UpdatedAt: checkpoint.Format(time.RFC3339),
+	})
+	m.serverTime = m.serverTime.Add(10 * time.Minute)
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), Token: "tok", Now: func() time.Time { return m.serverTime }})
+	res, err := Sync(ctx, c, prev, RunOptions{RepoSlug: "acme/widget", OverlapSeconds: 0, OverlapSecondsSet: true})
+	if err != nil {
+		t.Fatalf("zero-overlap sync: %v", err)
+	}
+	found := false
+	for _, iss := range res.Snapshot.Issues {
+		if iss.Number == 60 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("zero-overlap sync missed issue updated at the inclusive checkpoint boundary")
+	}
+	if from := res.Snapshot.Manifest.Coverage["issues"].From; from == nil || *from != checkpoint.Add(-time.Second).Format(time.RFC3339) {
+		t.Fatalf("expected since one second before zero-overlap checkpoint, got %v", from)
+	}
+}
+
+func TestAdversarialExcludedPullsStillScansKnownPRReviews(t *testing.T) {
+	ctx := context.Background()
+	m := newMockGitHub(t, "acme/widget")
+	seedBasicRepo(m)
+	_, _, _, _, prev := setupBaselineStore(t, m, "tok")
+	body := "Another review"
+	rv := m.reviews[42][0]
+	rv.ID = "304"
+	rv.URL = m.baseURL() + "/repos/acme/widget/pulls/42/reviews/304"
+	rv.HTMLURL = "https://github.com/acme/widget/pull/42#pullrequestreview-304"
+	rv.State = "COMMENTED"
+	rv.Body = &body
+	m.reviews[42] = append(m.reviews[42], rv)
+	m.serverTime = m.serverTime.Add(10 * time.Minute)
+	c, _ := NewClient(ClientOptions{BaseURL: m.baseURL(), Token: "tok", Now: func() time.Time { return m.serverTime }})
+	res, err := Sync(ctx, c, prev, RunOptions{RepoSlug: "acme/widget", Full: true, ExcludeFamilies: []string{"pulls"}})
+	if err != nil {
+		t.Fatalf("full sync with excluded pulls: %v", err)
+	}
+	if res.Snapshot.Manifest.Coverage["pulls"].Mode != "excluded" {
+		t.Fatalf("expected pulls excluded, got %s", res.Snapshot.Manifest.Coverage["pulls"].Mode)
+	}
+	if res.Snapshot.Manifest.Coverage["reviews"].Mode != "full" || len(res.Snapshot.Reviews) != 2 {
+		t.Fatalf("expected full review scan of known PR reviews, got mode=%s count=%d", res.Snapshot.Manifest.Coverage["reviews"].Mode, len(res.Snapshot.Reviews))
+	}
+	found := false
+	for _, r := range res.Snapshot.Reviews {
+		if r.ID == "304" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected newly submitted review to be captured with pulls excluded")
+	}
 }
 
 func TestAdversarialFeatureEnableBackfillAndMidRunFlagAbort(t *testing.T) {
@@ -970,6 +1058,37 @@ func TestAdversarialPerParentCommentRepairDeficit(t *testing.T) {
 	}
 	if len(res.Snapshot.IssueComments) != 3 {
 		t.Fatalf("expected 3 collected comments, got %d", len(res.Snapshot.IssueComments))
+	}
+
+	// Invalid point refreshes cannot release a known deficit.
+	badRefreshes := []struct {
+		name    string
+		payload any
+	}{
+		{name: "null", payload: nil},
+		{name: "missing comments", payload: map[string]any{"id": "9007199254740993123", "number": 17}},
+		{name: "wrong parent", payload: map[string]any{"id": "999", "number": 17, "comments": 0}},
+		{name: "negative comments", payload: map[string]any{"id": "9007199254740993123", "number": 17, "comments": -1}},
+	}
+	for _, tc := range badRefreshes {
+		m.pendingHook = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/repos/acme/widget/issues/comments" && r.URL.Query().Get("direction") != "desc" {
+				m.writeJSON(w, http.StatusOK, all[:3])
+				return true
+			}
+			if r.URL.Path == "/repos/acme/widget/issues/17/comments" {
+				m.writeJSON(w, http.StatusOK, all[:3])
+				return true
+			}
+			if r.URL.Path == "/repos/acme/widget/issues/17" {
+				m.writeJSON(w, http.StatusOK, tc.payload)
+				return true
+			}
+			return false
+		}
+		if _, err := CollectBaseline(ctx, c, RunOptions{RepoSlug: "acme/widget"}); err == nil {
+			t.Fatalf("%s parent refresh must fail closed, got success", tc.name)
+		}
 	}
 }
 
