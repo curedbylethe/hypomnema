@@ -6,22 +6,51 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/curedbylethe/hypomnema/internal/archive"
+	"github.com/curedbylethe/hypomnema/internal/github"
 	"github.com/curedbylethe/hypomnema/internal/gitstore"
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
 var version = "v0.1.0-dev"
 
+type cliConfig struct {
+	apiBaseURL string
+	httpClient *http.Client
+}
+
+type commandSummary struct {
+	Command          string                       `json:"command"`
+	Source           string                       `json:"source"`
+	ResolvedSlug     string                       `json:"resolved_slug"`
+	RenamedFrom      string                       `json:"renamed_from,omitempty"`
+	AccessClass      string                       `json:"access_class"`
+	APIVersion       string                       `json:"api_version"`
+	AutoPromotedFull bool                         `json:"auto_promoted_full,omitempty"`
+	AffectedPRs      []int64                      `json:"affected_prs,omitempty"`
+	Stats            github.RequestStats          `json:"stats"`
+	Reconciliation   github.ReconciliationSummary `json:"reconciliation"`
+	Unconfirmed      int                          `json:"unconfirmed"`
+	Publish          gitstore.PublishResult       `json:"publish"`
+}
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	// Production API origin is hardcoded to prevent credential exfiltration via flags or env.
+	return runWithConfig(args, cliConfig{apiBaseURL: github.DefaultAPIBaseURL}, stdout, stderr)
+}
+
+func runWithConfig(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printUsage(stderr)
 		return 2
@@ -36,6 +65,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "--help", "-h", "help":
 		printUsage(stdout)
 		return 0
+	case "archive":
+		return cmdArchive(rest, cfg, stdout, stderr)
+	case "sync":
+		return cmdSync(rest, cfg, stdout, stderr)
 	case "status":
 		return cmdStatus(rest, stdout, stderr)
 	case "verify":
@@ -44,10 +77,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdInspect(rest, stdout, stderr)
 	case "snapshot":
 		return cmdSnapshot(rest, stdout, stderr)
-	case "archive", "sync":
-		fmt.Fprintf(stderr, "git-forge %s: live GitHub collection is planned for M2 and is not implemented in this build.\n", cmd)
-		fmt.Fprintf(stderr, "Use offline commands instead: snapshot import, status, verify, inspect.\n")
-		return 1
 	default:
 		fmt.Fprintf(stderr, "git-forge: unknown command %q\n", cmd)
 		printUsage(stderr)
@@ -58,16 +87,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage: git forge <command> [flags]")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Offline commands (M0/M1):")
-	fmt.Fprintln(w, "  status           Show archive binding, coverage, unconfirmed records, hooks, and push risks")
+	fmt.Fprintln(w, "Commands:")
+	fmt.Fprintln(w, "  archive          Capture an initial full GitHub.com REST baseline into forge-history")
+	fmt.Fprintln(w, "  sync             Incrementally synchronize forge-history (--full for reconciliation)")
+	fmt.Fprintln(w, "  status           Show archive binding, API/access context, coverage, unconfirmed records, hooks, and push risks")
 	fmt.Fprintln(w, "  verify           Verify object integrity, ancestry, schemas, records, and Markdown transcripts")
 	fmt.Fprintln(w, "  inspect          Browse archived records offline (list | issue <N> | pr <N> | file <path>)")
 	fmt.Fprintln(w, "  snapshot import  Validate and publish a local snapshot fixture directory into forge-history")
 	fmt.Fprintln(w, "  version          Print version and archive format version")
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Planned for M2:")
-	fmt.Fprintln(w, "  archive          Live GitHub baseline capture (not yet implemented)")
-	fmt.Fprintln(w, "  sync             Live GitHub incremental sync (not yet implemented)")
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -75,6 +102,339 @@ func writeJSON(w io.Writer, v any) error {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+func newProgressReporter(w io.Writer, enabled bool) func(github.ProgressEvent) {
+	if !enabled {
+		return nil
+	}
+	return func(ev github.ProgressEvent) {
+		fmt.Fprintf(w, "[%s] %s: %s\n", ev.Family, ev.Phase, ev.Message)
+	}
+}
+
+func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("archive", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
+	remote := fs.String("remote", "", "Git remote name pointing to GitHub.com")
+	repo := fs.String("repo", "", "Explicit GitHub owner/repo slug (mutually exclusive with --remote)")
+	allowMismatch := fs.Bool("allow-source-mismatch", false, "Allow --repo to differ from origin remote")
+	ack := fs.Bool("acknowledge-disclosure", false, "Acknowledge that creating forge-history may expose archived content on future broad pushes")
+	overlapSec := fs.Int("overlap-seconds", github.DefaultOverlapSeconds, "Incremental overlap window recorded in manifest")
+	tokenFile := fs.String("token-file", "", "Optional path to file containing a read-only GitHub token")
+	quiet := fs.Bool("quiet", false, "Suppress progress messages")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *overlapSec < 0 {
+		fmt.Fprintln(stderr, "archive error: --overlap-seconds must be >= 0")
+		return 2
+	}
+
+	ctx, stop := signalContext()
+	defer stop()
+
+	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
+	if err != nil {
+		fmt.Fprintf(stderr, "archive error: %v\n", err)
+		return 1
+	}
+	if err := st.CheckBranchOwnership(ctx); err != nil {
+		fmt.Fprintf(stderr, "archive error: %v\n", err)
+		return 1
+	}
+	existingRef, existingOID, err := st.SelectArchiveRef(ctx, "")
+	if err != nil {
+		fmt.Fprintf(stderr, "archive error: %v\n", err)
+		return 1
+	}
+	if existingOID != "" {
+		fmt.Fprintf(stderr, "archive error: archive already exists at %s (%s); use 'git forge sync' or 'git forge sync --full'\n", existingRef, existingOID)
+		return 1
+	}
+	if !*ack {
+		fmt.Fprintf(stderr, "archive error: %v: first write creates local branch %s; subsequent broad pushes or mirrors may expose archive history (pass --acknowledge-disclosure)\n", gitstore.ErrDisclosureNotAcknowledged, archive.ArchiveRef)
+		return 1
+	}
+
+	src, err := github.ResolveSource(ctx, st, github.SourceOptions{
+		Remote:              *remote,
+		Repo:                *repo,
+		AllowSourceMismatch: *allowMismatch,
+	}, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "archive error: %v\n", err)
+		return 1
+	}
+	tok, tokSrc, err := github.ResolveToken(*tokenFile, os.Getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "archive error: %v\n", err)
+		return 1
+	}
+	if !*quiet && !*asJSON {
+		fmt.Fprintf(stderr, "Archiving GitHub %s into %s (ref %s, auth=%s)\n", src.Slug, st.CommonDir, archive.ArchiveRef, tokSrc)
+	}
+
+	client, err := github.NewClient(github.ClientOptions{
+		BaseURL:    cfg.apiBaseURL,
+		Token:      tok,
+		UserAgent:  "hypomnema/" + version,
+		HTTPClient: cfg.httpClient,
+		Progress:   newProgressReporter(stderr, !*quiet && !*asJSON),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "archive error: %s\n", github.RedactToken(err.Error(), tok))
+		return 1
+	}
+
+	res, err := github.CollectBaseline(ctx, client, github.RunOptions{
+		RepoSlug:        src.Slug,
+		ProducerVersion: version,
+		OverlapSeconds:  *overlapSec,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "archive error: %s\n", github.RedactToken(err.Error(), tok))
+		return 1
+	}
+
+	empty := ""
+	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
+		AcknowledgeDisclosure: true,
+		ExpectedParentOID:     &empty,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "archive error: %s\n", github.RedactToken(err.Error(), tok))
+		return 1
+	}
+
+	summary := commandSummary{
+		Command:        "archive",
+		Source:         src.Slug,
+		ResolvedSlug:   res.ResolvedSlug,
+		RenamedFrom:    res.RenamedFrom,
+		AccessClass:    res.Snapshot.Manifest.Access.Class,
+		APIVersion:     res.Snapshot.Manifest.APIVersion,
+		Stats:          res.Stats,
+		Reconciliation: res.Reconciliation,
+		Unconfirmed:    len(res.Snapshot.Manifest.Unconfirmed),
+		Publish:        pub,
+	}
+	return printCommandSummary(summary, stdout, stderr, *asJSON)
+}
+
+func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	full := fs.Bool("full", false, "Run full reconciliation including all PR reviews and absent-record probes")
+	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
+	remote := fs.String("remote", "", "Git remote name pointing to GitHub.com")
+	repo := fs.String("repo", "", "Explicit GitHub owner/repo slug (mutually exclusive with --remote)")
+	allowMismatch := fs.Bool("allow-source-mismatch", false, "Allow --repo to differ from origin remote")
+	allowOwnerChange := fs.Bool("allow-owner-change", false, "Explicitly authorize origin owner_id or visibility changes")
+	overlapSec := fs.Int("overlap-seconds", github.DefaultOverlapSeconds, "Incremental overlap window in seconds")
+	tokenFile := fs.String("token-file", "", "Optional path to file containing a read-only GitHub token")
+	quiet := fs.Bool("quiet", false, "Suppress progress messages")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *overlapSec < 0 {
+		fmt.Fprintln(stderr, "sync error: --overlap-seconds must be >= 0")
+		return 2
+	}
+
+	ctx, stop := signalContext()
+	defer stop()
+
+	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
+	if err != nil {
+		fmt.Fprintf(stderr, "sync error: %v\n", err)
+		return 1
+	}
+	if err := st.CheckBranchOwnership(ctx); err != nil {
+		fmt.Fprintf(stderr, "sync error: %v\n", err)
+		return 1
+	}
+	_, baseOID, prevSnap, err := st.LoadSnapshot(ctx, "")
+	if err != nil {
+		fmt.Fprintf(stderr, "sync error: %v\n", err)
+		return 1
+	}
+	if baseOID == "" || prevSnap == nil {
+		fmt.Fprintln(stderr, "sync error: archive not initialized; run 'git forge archive --acknowledge-disclosure' first")
+		return 1
+	}
+
+	// Fail fast on remote-tracking divergence or staleness before spending API quota.
+	if status, sErr := st.Status(ctx, ""); sErr == nil {
+		if status.SyncState == "local_behind" {
+			fmt.Fprintf(stderr, "sync error: %v\n", gitstore.ErrLocalBehindRemote)
+			return 1
+		}
+		if status.SyncState == "diverged" {
+			fmt.Fprintf(stderr, "sync error: %v\n", gitstore.ErrDivergedHistory)
+			return 1
+		}
+	}
+
+	src, err := github.ResolveSource(ctx, st, github.SourceOptions{
+		Remote:              *remote,
+		Repo:                *repo,
+		AllowSourceMismatch: *allowMismatch,
+	}, &prevSnap.Manifest.Origin)
+	if err != nil {
+		fmt.Fprintf(stderr, "sync error: %v\n", err)
+		return 1
+	}
+	tok, tokSrc, err := github.ResolveToken(*tokenFile, os.Getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "sync error: %v\n", err)
+		return 1
+	}
+	modeLabel := "incremental"
+	if *full {
+		modeLabel = "full"
+	}
+	if !*quiet && !*asJSON {
+		fmt.Fprintf(stderr, "Syncing (%s) GitHub %s into %s (base %s, auth=%s)\n", modeLabel, src.Slug, st.CommonDir, shortOID(baseOID), tokSrc)
+	}
+
+	client, err := github.NewClient(github.ClientOptions{
+		BaseURL:    cfg.apiBaseURL,
+		Token:      tok,
+		UserAgent:  "hypomnema/" + version,
+		HTTPClient: cfg.httpClient,
+		Progress:   newProgressReporter(stderr, !*quiet && !*asJSON),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "sync error: %s\n", github.RedactToken(err.Error(), tok))
+		return 1
+	}
+
+	res, err := github.Sync(ctx, client, prevSnap, github.RunOptions{
+		RepoSlug:                     src.Slug,
+		ProducerVersion:              version,
+		Full:                         *full,
+		OverlapSeconds:               *overlapSec,
+		AllowOwnerOrVisibilityChange: *allowOwnerChange,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "sync error: %s\n", github.RedactToken(err.Error(), tok))
+		return 1
+	}
+
+	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
+		AllowOwnerOrVisibilityChange: *allowOwnerChange,
+		ExpectedParentOID:            &baseOID,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "sync error: %s\n", github.RedactToken(err.Error(), tok))
+		return 1
+	}
+
+	summary := commandSummary{
+		Command:          "sync",
+		Source:           src.Slug,
+		ResolvedSlug:     res.ResolvedSlug,
+		RenamedFrom:      res.RenamedFrom,
+		AccessClass:      res.Snapshot.Manifest.Access.Class,
+		APIVersion:       res.Snapshot.Manifest.APIVersion,
+		AutoPromotedFull: res.AutoPromotedFull,
+		AffectedPRs:      res.AffectedPRs,
+		Stats:            res.Stats,
+		Reconciliation:   res.Reconciliation,
+		Unconfirmed:      len(res.Snapshot.Manifest.Unconfirmed),
+		Publish:          pub,
+	}
+	return printCommandSummary(summary, stdout, stderr, *asJSON)
+}
+
+func printCommandSummary(s commandSummary, stdout, stderr io.Writer, asJSON bool) int {
+	if asJSON {
+		if err := writeJSON(stdout, s); err != nil {
+			fmt.Fprintf(stderr, "%s error: %v\n", s.Command, err)
+			return 1
+		}
+		return 0
+	}
+	if !s.Publish.Changed {
+		fmt.Fprintf(stdout, "No changes; archive tip remains %s (requests=%d)\n", s.Publish.TipOID, s.Stats.TotalRequests)
+	} else {
+		fmt.Fprintf(stdout, "Published %s (tree %s, requests=%d, subtrees reused=%d, created=%d)\n",
+			s.Publish.TipOID, s.Publish.TreeOID, s.Stats.TotalRequests, s.Publish.SubtreesReused, s.Publish.SubtreesCreated)
+	}
+	if s.RenamedFrom != "" {
+		fmt.Fprintf(stdout, "Repository renamed: %s -> %s (prior slug recorded in aliases)\n", s.RenamedFrom, s.ResolvedSlug)
+	}
+	if s.AutoPromotedFull {
+		fmt.Fprintln(stdout, "Promoted to full scan because access class upgraded.")
+	}
+	if s.Publish.SeededFromRemote != "" {
+		fmt.Fprintf(stdout, "Continued from remote-tracking ref %s\n", s.Publish.SeededFromRemote)
+	}
+	if len(s.AffectedPRs) > 0 {
+		fmt.Fprintf(stdout, "Affected PRs refreshed: %d\n", len(s.AffectedPRs))
+	}
+	if s.Reconciliation.Probed > 0 || s.Reconciliation.AbsentLabels > 0 || s.Reconciliation.ClearedUnconfirmed > 0 {
+		fmt.Fprintf(stdout, "Reconciliation: probed=%d recovered=%d deleted_410=%d transferred=%d unavailable=%d absent_labels=%d cleared=%d\n",
+			s.Reconciliation.Probed, s.Reconciliation.Recovered, s.Reconciliation.Deleted410,
+			s.Reconciliation.Transferred301, s.Reconciliation.Unavailable404, s.Reconciliation.AbsentLabels,
+			s.Reconciliation.ClearedUnconfirmed)
+	}
+	fmt.Fprintf(stdout, "Unconfirmed: %d\n", s.Unconfirmed)
+	for _, w := range s.Publish.Warnings {
+		fmt.Fprintf(stderr, "warning: %s\n", w)
+	}
+	return 0
+}
+
+func shortOID(oid string) string {
+	if len(oid) > 12 {
+		return oid[:12]
+	}
+	return oid
+}
+
+func formatCoverageLine(fam string, cov archive.FamilyCoverage) string {
+	extra := ""
+	if cov.Pages != nil {
+		extra += fmt.Sprintf(" pages=%d", *cov.Pages)
+	}
+	if cov.Seen != nil {
+		extra += fmt.Sprintf(" seen=%d", *cov.Seen)
+	}
+	if cov.ParentsScanned != nil && cov.KnownParents != nil {
+		extra += fmt.Sprintf(" parents=%d/%d", *cov.ParentsScanned, *cov.KnownParents)
+	}
+	if cov.LastFull != nil {
+		extra += " last_full=" + *cov.LastFull
+	}
+	if cov.Checkpoint != nil {
+		extra += " checkpoint=" + *cov.Checkpoint
+	}
+	if cov.ExclusionReason != nil {
+		extra += " excluded=" + *cov.ExclusionReason
+	}
+	return fmt.Sprintf("  %-15s mode=%-16s stored=%d gaps=%d%s", fam, cov.Mode, cov.Stored, cov.RecoveredGaps, extra)
+}
+
+func needsFullFreshnessHint(coverage map[string]archive.FamilyCoverage) bool {
+	for _, fam := range archive.RequiredCoverageFamilies {
+		cov, ok := coverage[fam]
+		if !ok || cov.Mode == "excluded" {
+			continue
+		}
+		if cov.Mode == "affected_parents" || cov.Mode == "since" {
+			return true
+		}
+	}
+	return false
 }
 
 func cmdStatus(args []string, stdout, stderr io.Writer) int {
@@ -120,7 +480,17 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Origin:     %s/%s %s (repo_id=%s, owner_id=%s, visibility=%s)\n",
 			rep.Origin.Provider, rep.Origin.Instance, rep.Origin.Slug,
 			rep.Origin.RepositoryID, rep.Origin.OwnerID, rep.Origin.Visibility)
+		if len(rep.Origin.Aliases) > 0 {
+			fmt.Fprintf(stdout, "Aliases:    %s\n", strings.Join(rep.Origin.Aliases, ", "))
+		}
 		fmt.Fprintf(stdout, "Format:     v%d\n", rep.FormatVersion)
+	}
+	if rep.APIVersion != "" {
+		fmt.Fprintf(stdout, "API ver:    %s\n", rep.APIVersion)
+	}
+	if rep.Access != nil {
+		fmt.Fprintf(stdout, "Access:     %s (has_issues=%t, has_pull_requests=%t)\n",
+			rep.Access.Class, rep.Access.Features.HasIssues, rep.Access.Features.HasPullRequests)
 	}
 	if rep.Run != nil {
 		fmt.Fprintf(stdout, "Latest run: %s (%s to %s, overlap=%ds)\n",
@@ -133,22 +503,15 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			if !ok {
 				continue
 			}
-			extra := ""
-			if cov.LastFull != nil {
-				extra += " last_full=" + *cov.LastFull
-			}
-			if cov.Checkpoint != nil {
-				extra += " checkpoint=" + *cov.Checkpoint
-			}
-			if cov.ExclusionReason != nil {
-				extra += " excluded=" + *cov.ExclusionReason
-			}
-			fmt.Fprintf(stdout, "  %-15s mode=%-16s stored=%d gaps=%d%s\n", fam, cov.Mode, cov.Stored, cov.RecoveredGaps, extra)
+			fmt.Fprintln(stdout, formatCoverageLine(fam, cov))
+		}
+		if needsFullFreshnessHint(rep.Coverage) {
+			fmt.Fprintln(stdout, "Freshness:  incremental coverage present; run 'git forge sync --full' periodically to reconcile untouched reviews and absent records")
 		}
 	}
 	fmt.Fprintf(stdout, "Unconfirmed: %d\n", len(rep.Unconfirmed))
 	for _, u := range rep.Unconfirmed {
-		fmt.Fprintf(stdout, "  - %s (%s since %s)\n", u.Path, u.Reason, u.Since)
+		fmt.Fprintf(stdout, "  - %s (%s since %s): %s\n", u.Path, u.Reason, u.Since, u.Evidence)
 	}
 	if len(rep.Limitations) > 0 {
 		fmt.Fprintf(stdout, "Limitations: %s\n", strings.Join(rep.Limitations, ", "))
@@ -208,6 +571,20 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	if rep.RootOID != "" {
 		fmt.Fprintf(stdout, "Root:      %s (%d commits)\n", rep.RootOID, rep.CommitCount)
 	}
+	if rep.Origin != nil {
+		fmt.Fprintf(stdout, "Origin:    %s/%s %s (repo_id=%s, visibility=%s)\n",
+			rep.Origin.Provider, rep.Origin.Instance, rep.Origin.Slug, rep.Origin.RepositoryID, rep.Origin.Visibility)
+		if len(rep.Origin.Aliases) > 0 {
+			fmt.Fprintf(stdout, "Aliases:   %s\n", strings.Join(rep.Origin.Aliases, ", "))
+		}
+	}
+	if rep.APIVersion != "" {
+		fmt.Fprintf(stdout, "API ver:   %s\n", rep.APIVersion)
+	}
+	if rep.Access != nil {
+		fmt.Fprintf(stdout, "Access:    %s (has_issues=%t, has_pull_requests=%t)\n",
+			rep.Access.Class, rep.Access.Features.HasIssues, rep.Access.Features.HasPullRequests)
+	}
 	fmt.Fprintf(stdout, "Shallow:   %t\n", rep.Shallow)
 	fmt.Fprintf(stdout, "Partial:   %t\n", rep.PartialClone)
 	if rep.HasAdditiveFields {
@@ -227,11 +604,10 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		if !ok {
 			continue
 		}
-		extra := ""
-		if cov.ExclusionReason != nil {
-			extra = " (" + *cov.ExclusionReason + ")"
-		}
-		fmt.Fprintf(stdout, "  %-15s mode=%-16s stored=%d%s\n", fam, cov.Mode, cov.Stored, extra)
+		fmt.Fprintln(stdout, formatCoverageLine(fam, cov))
+	}
+	if needsFullFreshnessHint(rep.Coverage) {
+		fmt.Fprintln(stdout, "  Freshness:   incremental coverage present; run 'git forge sync --full' periodically")
 	}
 	fmt.Fprintf(stdout, "  Unconfirmed: %d\n", rep.UnconfirmedCount)
 	if len(rep.Limitations) > 0 {
