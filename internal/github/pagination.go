@@ -117,8 +117,9 @@ func ValidateScopedURL(rawURL, baseURL, repoID, canonicalSlug string, aliases []
 
 // SimplePageResult holds the result of following a standard Link rel="next" chain.
 type SimplePageResult[T any] struct {
-	Items []T
-	Pages int
+	Items       []T
+	Pages       int
+	LastPageLen int
 }
 
 // paginateSimple follows Link rel="next" verbatim with origin/scope checks and cycle detection.
@@ -158,6 +159,7 @@ func paginateSimple[T any](
 			return res, fmt.Errorf("decode %s page %d: %w", family, res.Pages+1, err)
 		}
 		res.Pages++
+		res.LastPageLen = len(page)
 		res.Items = append(res.Items, page...)
 		nextURL = strings.TrimSpace(meta.Links["next"])
 	}

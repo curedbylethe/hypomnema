@@ -283,6 +283,7 @@ var limitationDescriptions = map[string]string{
 	"no_edit_backfill":                      "Historical comment/body edits made between runs are not backfilled.",
 	"no_thread_resolution":                  "REST does not expose GraphQL review-thread resolution state.",
 	"partial_review_coverage_since_last_full": "Incremental sync only refreshed reviews on affected PRs; run 'git forge sync --full'.",
+	"provider_comment_count_discrepancy":     "GitHub reported a higher issue comment count than both /comments and /timeline exposed (e.g., hidden or deleted comments).",
 }
 
 func oldestNonExcludedLastFull(coverage map[string]archive.FamilyCoverage) string {
@@ -911,6 +912,9 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		return emitCLIError(stderr, "verify", err, "", "")
 	}
 	rep, _ := st.Verify(ctx, *ref)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return emitCLIError(stderr, "verify", ctx.Err(), "", "")
+	}
 	if *asJSON {
 		if err := writeJSON(stdout, rep); err != nil {
 			fmt.Fprintf(stderr, "verify error: %v\n", err)

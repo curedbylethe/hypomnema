@@ -231,7 +231,7 @@ Both commands work completely offline and separate five distinct concepts:
 | **Freshness** | When did the latest run execute, and when was the oldest non-excluded full scan? (Offline checks cannot confirm whether GitHub changed since then.) | `status` and `verify` (`Latest run`, `Oldest full`, `Offline`) |
 | **Coverage** | Which families ran `full`, `since`, or `affected_parents`, how many records/pages/parents were scanned, and how many pagination gaps were recovered? | `status` and `verify` coverage table |
 | **Uncertainty** | Which previously archived records are currently `unconfirmed`, why (`provider_deleted_410`, `transferred`, `probe_unavailable`, `absent_in_full_scan`), and since when? | `status` (full list + reason counts) and `verify` (reason counts) |
-| **Exclusions & Limitations** | Which families are intentionally excluded (e.g., `patches` under `metadata_only_profile`) and what structural limits apply (`non_atomic_remote_scan`, `no_edit_backfill`, `no_thread_resolution`, `partial_review_coverage_since_last_full`)? | `status` and `verify` |
+| **Exclusions & Limitations** | Which families are intentionally excluded (e.g., `patches` under `metadata_only_profile`) and what structural limits apply (`non_atomic_remote_scan`, `no_edit_backfill`, `no_thread_resolution`, `partial_review_coverage_since_last_full`, `provider_comment_count_discrepancy`)? | `status` and `verify` |
 
 Passing `Integrity: PASS` does **not** mean the archive is up to date or complete with respect to every historical GitHub event.
 
