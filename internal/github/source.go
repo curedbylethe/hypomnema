@@ -177,11 +177,19 @@ func ResolveSource(ctx context.Context, st *gitstore.Store, opts SourceOptions, 
 			return ResolvedSource{}, err
 		}
 		slug := owner + "/" + repo
-		if originURL, originErr := st.RemoteURL(ctx, "origin"); originErr == nil {
-			if originSlug, parseErr := ParseRemoteURL(originURL); parseErr == nil {
-				if !slugMatchesOrAlias(originSlug, slug, prevOrigin) && !opts.AllowSourceMismatch {
-					return ResolvedSource{}, fmt.Errorf("%w: --repo %s does not match origin %s (pass --allow-source-mismatch to override)", ErrSourceMismatch, slug, originSlug)
+		originURL, originErr := st.RemoteURL(ctx, "origin")
+		if originErr != nil {
+			if !isMissingRemoteErr(originErr) && !opts.AllowSourceMismatch {
+				return ResolvedSource{}, fmt.Errorf("%w: unable to inspect origin remote for --repo %s (%v); pass --allow-source-mismatch to override", ErrSourceMismatch, slug, originErr)
+			}
+		} else {
+			originSlug, parseErr := ParseRemoteURL(originURL)
+			if parseErr != nil {
+				if !opts.AllowSourceMismatch {
+					return ResolvedSource{}, fmt.Errorf("%w: unable to parse origin remote for --repo %s (%v); pass --allow-source-mismatch to override", ErrSourceMismatch, slug, parseErr)
 				}
+			} else if !slugMatchesOrAlias(originSlug, slug, prevOrigin) && !opts.AllowSourceMismatch {
+				return ResolvedSource{}, fmt.Errorf("%w: --repo %s does not match origin %s (pass --allow-source-mismatch to override)", ErrSourceMismatch, slug, originSlug)
 			}
 		}
 		return ResolvedSource{Slug: slug, SourceKind: "repo_flag"}, nil
