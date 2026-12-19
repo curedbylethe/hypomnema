@@ -31,3 +31,27 @@
 - **Decision:** Write blobs with `git hash-object -w --no-filters --stdin-paths`, build trees bottom-up with depth-batched `git mktree -z --batch` reusing unchanged subtree OIDs, commit with `git commit-tree`, and publish via conditional `git update-ref --no-deref --stdin` with hostile-env rejection, allowlisted child env, prepared-state rechecks, and conservative recovery.
 - **Rejected alternatives:** Checkout/index/stash workflows (risk mutating user state), per-file `hash-object` calls (high startup overhead), auto-deleting `.lock` files, or disabling hooks (bypasses repository policy).
 - **Consequences:** Source refs, `HEAD`, index, working tree, and config remain untouched. Named config hooks, filesystem hooks, and commit signing policies remain enforced.
+
+## D-6: Concrete GitHub REST `2026-03-10` collector with HTTP-agnostic storage
+
+- **Decision:** Implement GitHub.com collection directly in `internal/github` pinned to `X-GitHub-Api-Version: 2026-03-10` without premature multi-provider interfaces. Keep `internal/gitstore` and `internal/archive` strictly HTTP-agnostic.
+- **Rejected alternatives:** Generic provider interfaces or plugin runtimes before a second provider exists (speculative indirection); GraphQL-first collection (nested pagination and HTTP 200 partial errors complicate atomic coverage).
+- **Consequences:** Clear package boundaries with minimal abstraction and strict version/SSO checks.
+
+## D-7: Pin `ExpectedParentOID` across long collection runs
+
+- **Decision:** Add `ExpectedParentOID *string` to `gitstore.PublishOptions` so callers pin the parent commit OID loaded before network collection (`""` requires an uninitialized archive) and fail closed with `ErrConcurrentModification` if `refs/heads/forge-history` or remote tips advance mid-run.
+- **Rejected alternatives:** Resolving `localTip` solely inside `Publish()` (allows a slower writer to commit a stale merged snapshot on top of a newer commit, silently reverting records and checkpoints).
+- **Consequences:** Fixes an M1 optimistic-concurrency gap for long network crawls while keeping `nil` backward-compatible for single-shot offline imports.
+
+## D-8: Fail-closed pagination truncation recovery and saturation guard
+
+- **Decision:** Detect capped or truncated `updated`-ascending streams on terminal full pages, HTTP `422` limits, and cap thresholds using a descending probe. Recover with overlapping intra-run `since` windows kept separate from the durable `run.start` checkpoint, and fail closed with `ErrSaturatedTimestamp` when a continuation makes no timestamp or ID progress rather than advancing `+1s`.
+- **Rejected alternatives:** Following `Link rel="next"` blindly until absent (misses months of comments at the 300-page ceiling); advancing `since` by `+1` second on equal-timestamp saturation (silently drops records sharing that second).
+- **Consequences:** Recoverable pagination caps succeed honestly with `recovered_gaps`, while irreconcilable saturation stops without advancing tips or checkpoints.
+
+## D-9: Independent stream checkpoints, affected-parent refresh, and retention-first reconciliation
+
+- **Decision:** Maintain independent per-family checkpoints advanced to `run.start` with overlap (default `300s`). On incremental sync, refresh affected PRs and their reviews while leaving untouched reviews explicitly marked partial. On `sync --full`, revisit all PR reviews, probe absent records (`410` issue deletion, `301` transfer provenance without importing destination, `404` `probe_unavailable`, label `absent_in_full_scan`), retain prior bytes on uncertainty, and clear `unconfirmed` entries on re-observation.
+- **Rejected alternatives:** Parent `updated_at` as a universal child cursor (no guarantee that review edits or dismissals bump PR timestamps); deleting absent records after HTTP 200 (fails under mutable offset pagination and silent access loss); treating `404` or generic `410` as deletion.
+- **Consequences:** Quiet deltas stay lightweight (~7 API calls) while full reconciliation converges safely without erasing history.

@@ -5,8 +5,9 @@ Hypomnema preserves forge issue and pull request discussions, reviews, labels, a
 ## Status
 
 - **M0 (Archive Contract):** Complete. Versioned JSON Schema 2020-12 files, canonical records, strict JSON codec, structural and relational validation, safe complete-transcript Markdown views, and baseline/incremental fixtures.
-- **M1 (Git Storage Engine):** Complete. Isolated installed-Git plumbing, branch ownership and worktree guards, depth-batched incremental tree construction, atomic conditional ref transactions, conservative recovery, push-risk inspection, offline status/verify/inspect, and the `git-forge` CLI.
-- **M2 (Live GitHub Collection):** Planned. `git forge archive` and `git forge sync` return an honest placeholder message in this build.
+- **M1 (Git Storage Engine):** Complete. Isolated installed-Git plumbing, branch ownership and worktree guards, depth-batched incremental tree construction, atomic conditional ref transactions, optimistic parent pinning, conservative recovery, push-risk inspection, offline status/verify/inspect, and the `git-forge` CLI.
+- **M2 (GitHub Collector):** Complete. Pinned GitHub.com REST `2026-03-10` collection, source binding, read-only auth, pagination truncation detection with overlapping continuation windows, rate-limit handling, and atomic baseline archival.
+- **M3 (Incremental Synchronization):** Complete. Independent stream checkpoints, affected-parent PR/review refresh, newly enabled family backfill, rename/transfer/permission guards, explicit full reconciliation with safe retention probing, and `git forge archive`, `git forge sync`, and `git forge sync --full` workflows.
 
 ## Install and collision check
 
@@ -31,6 +32,23 @@ hypomnema git-forge v0.1.0-dev (format v1)
 ```
 
 Do not overwrite another installation silently.
+
+## Live GitHub usage
+
+Create an initial full archive (reads `origin` by default, or pass `--remote <name>` / `--repo <owner/repo>`):
+
+```sh
+git forge archive --acknowledge-disclosure
+```
+
+Synchronize incrementally or run full reconciliation (revisiting all PR reviews and probing absent records):
+
+```sh
+git forge sync
+git forge sync --full
+```
+
+Optional read-only authentication is read from `--token-file <path>`, `HYPOMNEMA_GITHUB_TOKEN`, `GITHUB_TOKEN`, or `GH_TOKEN`. Missing credentials use anonymous access. Tokens are never passed to Git subprocesses or forwarded on redirects.
 
 ## Offline usage
 
@@ -74,8 +92,15 @@ git log -p forge-history -- manifest.json
 go test -race -count=1 ./... && go vet ./...
 ```
 
+Opt-in bounded live GitHub validation (read-only against GitHub, writes only to a temporary repository):
+
+```sh
+HYPOMNEMA_LIVE_GITHUB_TEST=1 go test -v -count=1 ./internal/github -run TestLiveGitHubBoundedValidation
+```
+
 ## Documentation
 
 - [Archive contract (M0)](docs/archive-contract.md)
 - [Git storage engine (M1)](docs/storage-engine.md)
+- [GitHub collector and incremental sync (M2/M3)](docs/github-sync.md)
 - [Architectural decisions](docs/decisions.md)
