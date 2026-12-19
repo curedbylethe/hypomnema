@@ -98,6 +98,6 @@ All archived prose is treated as untrusted input:
 - Escapes `<` and `>` outside fenced code blocks (neutralizing raw HTML, scripts, comments, and autolinks).
 - Uses a bracket-balanced scanner to replace inline images (`![alt](url)`) and reference images (`![alt][ref]`) with inert omitted markers, including images nested inside links or with nested brackets in alt text.
 - Neutralizes reference-style link/image definitions (`[ref]: ...`) and ATX/Setext headings inside top-level, blockquote, and list containers, expanding leading indentation tabs per CommonMark tab stops before matching.
-- Strips dangerous link schemes (`javascript:`, `vbscript:`, `data:`, `file:`) after decoding HTML character references and backslash escapes, ignoring embedded whitespace/control characters, including links wrapped across lines.
+- Strips dangerous link schemes (`javascript:`, `vbscript:`, `data:`, `file:`) after decoding HTML character references and backslash escapes, ignoring embedded whitespace/control characters, including links and images wrapped across lines with balanced parentheses in destinations.
 - Auto-closes unclosed fenced code blocks at EOF and expands diff-hunk backtick fences past any embedded backtick run.
 - Verification checks all generated Markdown files byte-for-byte.
