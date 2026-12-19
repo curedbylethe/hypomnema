@@ -31,7 +31,7 @@ Determinism guarantees:
 
 - `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`.
 - Version metadata injected via `-ldflags="-s -w -X main.version=<ver> -X main.commit=<sha>"` (optional `--date`).
-- Sorted archive entries, fixed epoch timestamps (`1970-01-01T00:00:00Z`), normalized file modes (`0755` binary, `0644` docs), zero UID/GID, empty gzip header name/mtime, portable gzip OS byte (`255`).
+- Sorted archive entries, fixed epoch timestamps (`1970-01-01T00:00:00Z` in `.tar.gz`; deterministic DOS floor `1980-01-01T00:00:00Z` in `.zip`), normalized file modes (`0755` binary, `0644` docs), zero UID/GID, empty gzip header name/mtime, portable gzip OS byte (`255`).
 - Sorted `SHA256SUMS` generated from final archive bytes.
 
 Verify version reporting on the extracted local binary:
