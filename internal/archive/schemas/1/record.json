@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hypomnema.local/schemas/1/record.json",
+  "title": "Hypomnema Archive Record v1",
+  "type": "object",
+  "required": ["format_version", "kind", "id"],
+  "properties": {
+    "format_version": { "const": 1 },
+    "kind": {
+      "enum": [
+        "label",
+        "milestone",
+        "issue",
+        "pull_request",
+        "issue_comment",
+        "review",
+        "review_comment"
+      ]
+    },
+    "id": { "$ref": "#/$defs/nativeId" },
+    "node_id": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "label" } } },
+      "then": { "$ref": "#/$defs/label" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "milestone" } } },
+      "then": { "$ref": "#/$defs/milestone" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "issue" } } },
+      "then": { "$ref": "#/$defs/issue" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "pull_request" } } },
+      "then": { "$ref": "#/$defs/pullRequest" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "issue_comment" } } },
+      "then": { "$ref": "#/$defs/issueComment" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "review" } } },
+      "then": { "$ref": "#/$defs/review" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "review_comment" } } },
+      "then": { "$ref": "#/$defs/reviewComment" }
+    }
+  ],
+  "$defs": {
+    "nativeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "nullableString": { "type": ["string", "null"] },
+    "nullableDateTime": { "type": ["string", "null"], "format": "date-time" },
+    "nullableInt": { "type": ["integer", "null"] },
+    "actor": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "login", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nativeId" },
+        "login": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "minLength": 1 },
+        "node_id": { "type": "string" }
+      }
+    },
+    "nullableActor": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/actor" }]
+    },
+    "teamRef": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "slug", "name"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nativeId" },
+        "slug": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "repoRef": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "full_name", "private"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nativeId" },
+        "full_name": { "type": "string", "minLength": 1 },
+        "private": { "type": "boolean" }
+      }
+    },
+    "gitRef": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ref", "sha", "label", "repo"],
+      "properties": {
+        "ref": { "type": "string", "minLength": 1 },
+        "sha": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" },
+        "repo": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/repoRef" }]
+        }
+      }
+    },
+    "parentRef": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["kind", "number", "id"],
+      "properties": {
+        "kind": { "enum": ["issue", "pull_request"] },
+        "number": { "type": "integer", "minimum": 1 },
+        "id": { "$ref": "#/$defs/nativeId" }
+      }
+    },
+    "patchArtifact": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["path", "media_type", "base_sha", "head_sha", "observed_at", "byte_length", "sha256", "state"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "media_type": { "type": "string", "minLength": 1 },
+        "base_sha": { "type": "string", "minLength": 1 },
+        "head_sha": { "type": "string", "minLength": 1 },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "byte_length": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "state": { "enum": ["current", "stale", "empty_confirmed"] }
+      }
+    },
+    "label": {
+      "additionalProperties": true,
+      "required": ["name", "description", "color", "default", "archived"],
+      "properties": {
+        "url": { "type": "string" },
+        "name": { "type": "string", "minLength": 1 },
+        "description": { "$ref": "#/$defs/nullableString" },
+        "color": { "type": "string", "pattern": "^[0-9a-fA-F]{6}$" },
+        "default": { "type": "boolean" },
+        "archived": { "type": ["boolean", "null"] }
+      }
+    },
+    "milestone": {
+      "additionalProperties": true,
+      "required": ["number", "title", "description", "state", "author", "created_at", "updated_at", "due_on", "closed_at"],
+      "properties": {
+        "url": { "type": "string" },
+        "number": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "$ref": "#/$defs/nullableString" },
+        "state": { "enum": ["open", "closed"] },
+        "author": { "$ref": "#/$defs/nullableActor" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "due_on": { "$ref": "#/$defs/nullableDateTime" },
+        "closed_at": { "$ref": "#/$defs/nullableDateTime" }
+      }
+    },
+    "issue": {
+      "additionalProperties": true,
+      "required": [
+        "number",
+        "url",
+        "title",
+        "body",
+        "state",
+        "state_reason",
+        "author",
+        "assignees",
+        "label_ids",
+        "milestone_id",
+        "locked",
+        "active_lock_reason",
+        "created_at",
+        "updated_at",
+        "closed_at"
+      ],
+      "properties": {
+        "number": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "body": { "$ref": "#/$defs/nullableString" },
+        "state": { "enum": ["open", "closed"] },
+        "state_reason": { "$ref": "#/$defs/nullableString" },
+        "author": { "$ref": "#/$defs/nullableActor" },
+        "assignees": { "type": "array", "items": { "$ref": "#/$defs/actor" } },
+        "label_ids": { "type": "array", "items": { "$ref": "#/$defs/nativeId" } },
+        "milestone_id": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/nativeId" }] },
+        "locked": { "type": "boolean" },
+        "active_lock_reason": { "$ref": "#/$defs/nullableString" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "closed_at": { "$ref": "#/$defs/nullableDateTime" },
+        "provider": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "pullRequest": {
+      "additionalProperties": true,
+      "required": [
+        "number",
+        "url",
+        "title",
+        "body",
+        "state",
+        "draft",
+        "author",
+        "assignees",
+        "requested_reviewers",
+        "requested_teams",
+        "label_ids",
+        "milestone_id",
+        "locked",
+        "active_lock_reason",
+        "created_at",
+        "updated_at",
+        "closed_at",
+        "merged_at",
+        "merge_commit_sha",
+        "base",
+        "head",
+        "provider"
+      ],
+      "properties": {
+        "number": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "body": { "$ref": "#/$defs/nullableString" },
+        "state": { "enum": ["open", "closed"] },
+        "draft": { "type": "boolean" },
+        "author": { "$ref": "#/$defs/nullableActor" },
+        "assignees": { "type": "array", "items": { "$ref": "#/$defs/actor" } },
+        "requested_reviewers": { "type": "array", "items": { "$ref": "#/$defs/actor" } },
+        "requested_teams": { "type": "array", "items": { "$ref": "#/$defs/teamRef" } },
+        "label_ids": { "type": "array", "items": { "$ref": "#/$defs/nativeId" } },
+        "milestone_id": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/nativeId" }] },
+        "locked": { "type": "boolean" },
+        "active_lock_reason": { "$ref": "#/$defs/nullableString" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "closed_at": { "$ref": "#/$defs/nullableDateTime" },
+        "merged_at": { "$ref": "#/$defs/nullableDateTime" },
+        "merge_commit_sha": { "$ref": "#/$defs/nullableString" },
+        "base": { "$ref": "#/$defs/gitRef" },
+        "head": { "$ref": "#/$defs/gitRef" },
+        "provider": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["issue_id"],
+          "properties": {
+            "issue_id": { "$ref": "#/$defs/nativeId" },
+            "author_association": { "type": "string" },
+            "patch": {
+              "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/patchArtifact" }]
+            }
+          }
+        }
+      }
+    },
+    "issueComment": {
+      "additionalProperties": true,
+      "required": ["url", "parent", "author", "body", "created_at", "updated_at"],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "parent": { "$ref": "#/$defs/parentRef" },
+        "author": { "$ref": "#/$defs/nullableActor" },
+        "body": { "$ref": "#/$defs/nullableString" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "provider": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "review": {
+      "additionalProperties": true,
+      "required": ["url", "parent", "author", "body", "state", "commit_id", "submitted_at"],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "parent": {
+          "allOf": [
+            { "$ref": "#/$defs/parentRef" },
+            { "properties": { "kind": { "const": "pull_request" } } }
+          ]
+        },
+        "author": { "$ref": "#/$defs/nullableActor" },
+        "body": { "$ref": "#/$defs/nullableString" },
+        "state": { "enum": ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] },
+        "commit_id": { "$ref": "#/$defs/nullableString" },
+        "submitted_at": { "$ref": "#/$defs/nullableDateTime" },
+        "provider": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "reviewComment": {
+      "additionalProperties": true,
+      "required": [
+        "url",
+        "parent",
+        "review_id",
+        "in_reply_to_id",
+        "author",
+        "body",
+        "path",
+        "diff_hunk",
+        "commit_id",
+        "original_commit_id",
+        "line",
+        "original_line",
+        "start_line",
+        "original_start_line",
+        "side",
+        "start_side",
+        "position",
+        "original_position",
+        "subject_type",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "parent": {
+          "allOf": [
+            { "$ref": "#/$defs/parentRef" },
+            { "properties": { "kind": { "const": "pull_request" } } }
+          ]
+        },
+        "review_id": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/nativeId" }] },
+        "in_reply_to_id": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/nativeId" }] },
+        "author": { "$ref": "#/$defs/nullableActor" },
+        "body": { "$ref": "#/$defs/nullableString" },
+        "path": { "type": "string", "minLength": 1 },
+        "diff_hunk": { "type": "string" },
+        "commit_id": { "$ref": "#/$defs/nullableString" },
+        "original_commit_id": { "$ref": "#/$defs/nullableString" },
+        "line": { "$ref": "#/$defs/nullableInt" },
+        "original_line": { "$ref": "#/$defs/nullableInt" },
+        "start_line": { "$ref": "#/$defs/nullableInt" },
+        "original_start_line": { "$ref": "#/$defs/nullableInt" },
+        "side": { "$ref": "#/$defs/nullableString" },
+        "start_side": { "$ref": "#/$defs/nullableString" },
+        "position": { "$ref": "#/$defs/nullableInt" },
+        "original_position": { "$ref": "#/$defs/nullableInt" },
+        "subject_type": { "$ref": "#/$defs/nullableString" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "provider": { "type": "object", "additionalProperties": true }
+      }
+    }
+  }
+}

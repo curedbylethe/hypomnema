@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hypomnema.local/schemas/1/manifest.json",
+  "title": "Hypomnema Archive Manifest v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "format_version",
+    "producer",
+    "origin",
+    "api_version",
+    "access",
+    "run",
+    "coverage",
+    "unconfirmed",
+    "limitations",
+    "markdown"
+  ],
+  "properties": {
+    "format_version": { "const": 1 },
+    "producer": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "origin": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["provider", "instance", "repository_id", "owner_id", "slug", "visibility"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "instance": { "type": "string", "minLength": 1 },
+        "repository_id": { "type": "string", "minLength": 1 },
+        "owner_id": { "type": "string", "minLength": 1 },
+        "slug": { "type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$" },
+        "aliases": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$" }
+        },
+        "visibility": { "enum": ["public", "private", "internal", "unknown"] }
+      }
+    },
+    "api_version": { "type": "string", "minLength": 1 },
+    "access": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["class", "features"],
+      "properties": {
+        "class": { "enum": ["anonymous", "authenticated", "fixture"] },
+        "features": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["has_issues", "has_pull_requests"],
+          "properties": {
+            "has_issues": { "type": "boolean" },
+            "has_pull_requests": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["mode", "start", "end", "overlap_seconds"],
+      "properties": {
+        "mode": { "enum": ["full", "incremental"] },
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" },
+        "overlap_seconds": { "type": "integer", "minimum": 0 },
+        "filters": { "type": "object" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "issues",
+        "pulls",
+        "issue_comments",
+        "reviews",
+        "review_comments",
+        "labels",
+        "milestones",
+        "patches"
+      ],
+      "additionalProperties": { "$ref": "#/$defs/familyCoverage" }
+    },
+    "unconfirmed": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unconfirmedRecord" }
+    },
+    "limitations": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "markdown": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["mode"],
+      "properties": {
+        "mode": { "const": "complete_transcript" }
+      }
+    },
+    "complete": false
+  },
+  "$defs": {
+    "familyCoverage": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["mode", "stored", "recovered_gaps"],
+      "properties": {
+        "mode": { "enum": ["full", "since", "affected_parents", "excluded"] },
+        "from": { "type": ["string", "null"], "format": "date-time" },
+        "checkpoint": { "type": ["string", "null"], "format": "date-time" },
+        "last_full": { "type": ["string", "null"], "format": "date-time" },
+        "pages": { "type": ["integer", "null"], "minimum": 0 },
+        "seen": { "type": ["integer", "null"], "minimum": 0 },
+        "stored": { "type": "integer", "minimum": 0 },
+        "parents_scanned": { "type": ["integer", "null"], "minimum": 0 },
+        "scanned_parent_numbers": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "known_parents": { "type": ["integer", "null"], "minimum": 0 },
+        "recovered_gaps": { "type": "integer", "minimum": 0 },
+        "exclusion_reason": { "type": ["string", "null"] }
+      }
+    },
+    "unconfirmedRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["path", "since", "last_seen", "reason", "evidence"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "since": { "type": "string", "format": "date-time" },
+        "last_seen": { "type": "string", "format": "date-time" },
+        "reason": {
+          "enum": ["absent_in_full_scan", "probe_unavailable", "provider_deleted_410", "transferred"]
+        },
+        "evidence": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
