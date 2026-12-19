@@ -1,0 +1,305 @@
+package gitstore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"sort"
+	"strings"
+
+	"github.com/curedbylethe/hypomnema/internal/archive"
+)
+
+// Sentinel errors for M1 branch ownership, safety, concurrency, and portability guards.
+var (
+	ErrSymbolicRef               = errors.New("archive ref is a symbolic ref")
+	ErrBranchCheckedOut          = errors.New("archive branch is checked out or targeted by HEAD")
+	ErrUnrelatedBranch           = errors.New("existing archive ref does not belong to Hypomnema")
+	ErrOriginMismatch            = errors.New("archive origin mismatch")
+	ErrReauthorizationRequired   = errors.New("origin owner or visibility changed; explicit reauthorization required")
+	ErrDivergedHistory           = errors.New("local and remote archive histories diverged")
+	ErrLocalBehindRemote         = errors.New("local archive branch is behind remote-tracking archive")
+	ErrConcurrentModification    = errors.New("archive ref modified concurrently")
+	ErrLockContention            = errors.New("archive ref lock contention")
+	ErrHookRejected              = errors.New("reference-transaction hook rejected archive update")
+	ErrDisclosureNotAcknowledged = errors.New("initial archive write requires disclosure acknowledgment")
+	ErrMissingObjects            = errors.New("missing Git objects in archive history")
+	ErrInvalidArchive            = errors.New("invalid archive tree or history")
+)
+
+// WorktreeInfo describes one worktree reported by `git worktree list --porcelain -z`.
+type WorktreeInfo struct {
+	Path   string
+	Branch string
+	Bare   bool
+}
+
+// RemoteArchiveCandidate describes a discovered refs/remotes/*/forge-history tip.
+type RemoteArchiveCandidate struct {
+	Ref    string
+	OID    string
+	Origin archive.Origin
+}
+
+// ListWorktrees returns all worktrees attached to the repository.
+func (s *Store) ListWorktrees(ctx context.Context) ([]WorktreeInfo, error) {
+	out, err := s.run(ctx, nil, nil, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var list []WorktreeInfo
+	var cur WorktreeInfo
+	inBlock := false
+	for _, field := range bytes.Split(out, []byte{0}) {
+		if len(field) == 0 {
+			if inBlock {
+				list = append(list, cur)
+				cur = WorktreeInfo{}
+				inBlock = false
+			}
+			continue
+		}
+		inBlock = true
+		line := string(field)
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			cur.Path = strings.TrimPrefix(line, "worktree ")
+		case strings.HasPrefix(line, "branch "):
+			cur.Branch = strings.TrimPrefix(line, "branch ")
+		case line == "bare":
+			cur.Bare = true
+		}
+	}
+	if inBlock {
+		list = append(list, cur)
+	}
+	return list, nil
+}
+
+// CheckBranchOwnership verifies refs/heads/forge-history is not symbolic, has no namespace
+// collision, and is not checked out or targeted by an unborn HEAD in the main repo or any worktree.
+func (s *Store) CheckBranchOwnership(ctx context.Context) error {
+	isSym, target, err := s.IsSymbolicRef(ctx, archive.ArchiveRef)
+	if err != nil {
+		return err
+	}
+	if isSym {
+		return fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
+	}
+
+	// Reject ref namespace collisions like refs/heads/forge-history/foo.
+	coll, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)", archive.ArchiveRef+"/")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(coll)) != "" {
+		return fmt.Errorf("%w: conflicting namespace refs under %s/", ErrUnrelatedBranch, archive.ArchiveRef)
+	}
+
+	// Check current GitDir HEAD (covers bare repos and unborn HEAD).
+	if sym, headTarget, err := s.IsSymbolicRef(ctx, "HEAD"); err != nil {
+		return err
+	} else if sym && headTarget == archive.ArchiveRef {
+		return fmt.Errorf("%w: repository HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
+	}
+
+	// Inspect every linked worktree via porcelain output and per-worktree HEAD lookup.
+	wts, err := s.ListWorktrees(ctx)
+	if err != nil {
+		return err
+	}
+	for _, wt := range wts {
+		if wt.Branch == archive.ArchiveRef {
+			return fmt.Errorf("%w: worktree %s has %s checked out", ErrBranchCheckedOut, wt.Path, archive.ArchiveRef)
+		}
+		if wt.Path == "" {
+			continue
+		}
+		// Double-check unborn HEAD inside linked worktree when porcelain omits branch.
+		out, wtErr := runCmd(ctx, s.GitBin, s.BaseEnv, "", nil,
+			"--no-replace-objects", "--no-lazy-fetch", "-C", wt.Path, "symbolic-ref", "-q", "HEAD")
+		if wtErr == nil && strings.TrimSpace(string(out)) == archive.ArchiveRef {
+			return fmt.Errorf("%w: worktree %s HEAD targets %s", ErrBranchCheckedOut, wt.Path, archive.ArchiveRef)
+		}
+	}
+	return nil
+}
+
+// VerifyAncestryChain checks that tipOID is a valid single-parent linear archive chain whose
+// orphan root has 0 parents, contains manifest.json, and shares no ancestry with source HEAD.
+func (s *Store) VerifyAncestryChain(ctx context.Context, tipOID string) (rootOID string, commitCount int, err error) {
+	out, err := s.run(ctx, nil, nil, "rev-list", "--parents", tipOID)
+	if err != nil {
+		return "", 0, classifyMissingOrError(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		return "", 0, fmt.Errorf("%w: empty commit history for %s", ErrUnrelatedBranch, tipOID)
+	}
+	commitCount = len(lines)
+	roots := 0
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		oid := fields[0]
+		parents := fields[1:]
+		if len(parents) > 1 {
+			return "", 0, fmt.Errorf("%w: commit %s has %d parents (expected linear single-parent chain)", ErrUnrelatedBranch, oid, len(parents))
+		}
+		if len(parents) == 0 {
+			roots++
+			rootOID = oid
+		}
+	}
+	if roots != 1 {
+		return "", 0, fmt.Errorf("%w: expected exactly 1 orphan root, found %d", ErrUnrelatedBranch, roots)
+	}
+
+	// Confirm both root and tip carry manifest.json with format_version 1.
+	for label, oid := range map[string]string{"root": rootOID, "tip": tipOID} {
+		if _, err := s.ReadManifest(ctx, oid); err != nil {
+			return "", 0, fmt.Errorf("%w: %s commit %s lacks valid manifest: %v", ErrUnrelatedBranch, label, oid, err)
+		}
+	}
+
+	// Ensure archive history does not share ancestry with source HEAD (if HEAD resolves to a commit).
+	if headOID, err := s.resolveCommitOID(ctx, "HEAD"); err == nil && headOID != "" {
+		// Skip overlap check only if HEAD itself points to the archive ref (already rejected by CheckBranchOwnership).
+		if headOID == tipOID {
+			return "", 0, fmt.Errorf("%w: archive tip equals source HEAD %s", ErrUnrelatedBranch, headOID)
+		}
+		// Reject if HEAD is an ancestor of archive tip or shares a merge-base.
+		mbOut, mbErr := s.run(ctx, nil, nil, "merge-base", tipOID, headOID)
+		if mbErr == nil && strings.TrimSpace(string(mbOut)) != "" {
+			return "", 0, fmt.Errorf("%w: archive shares ancestry with source HEAD at %s", ErrUnrelatedBranch, strings.TrimSpace(string(mbOut)))
+		}
+		var exitErr *exec.ExitError
+		if mbErr != nil && !(errors.As(mbErr, &exitErr) && exitErr.ExitCode() == 1) {
+			return "", 0, mbErr
+		}
+	}
+	return rootOID, commitCount, nil
+}
+
+func (s *Store) resolveCommitOID(ctx context.Context, rev string) (string, error) {
+	out, err := s.run(ctx, nil, nil, "rev-parse", "--verify", "-q", rev+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// ReadManifest loads and strictly validates manifest.json from a commit or tree-ish.
+func (s *Store) ReadManifest(ctx context.Context, rev string) (*archive.Manifest, error) {
+	raw, err := s.run(ctx, nil, nil, "cat-file", "-p", rev+":"+archive.ManifestPath)
+	if err != nil {
+		return nil, classifyMissingOrError(err)
+	}
+	var m archive.Manifest
+	extra, err := archive.DecodeStrict(raw, &m)
+	if err != nil {
+		return nil, err
+	}
+	m.Extra = extra
+	if m.FormatVersion != archive.FormatVersion {
+		return nil, fmt.Errorf("%w: %s has format_version %d", archive.ErrUnsupportedVersion, rev, m.FormatVersion)
+	}
+	return &m, nil
+}
+
+// IsAncestor returns true if ancestor is an ancestor of (or equal to) descendant.
+func (s *Store) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	_, err := s.run(ctx, nil, nil, "merge-base", "--is-ancestor", ancestor, descendant)
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
+// DiscoverRemoteArchives finds and validates all refs/remotes/*/forge-history tracking refs.
+func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCandidate, error) {
+	out, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)\t%(objectname)", "refs/remotes/*/forge-history")
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		return nil, nil
+	}
+	var candidates []RemoteArchiveCandidate
+	for _, line := range strings.Split(trimmed, "\n") {
+		ref, oid, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		// Reject symbolic remote tracking refs.
+		if isSym, _, err := s.IsSymbolicRef(ctx, ref); err != nil {
+			return nil, err
+		} else if isSym {
+			return nil, fmt.Errorf("%w: remote-tracking ref %s is symbolic", ErrSymbolicRef, ref)
+		}
+		if _, _, err := s.VerifyAncestryChain(ctx, oid); err != nil {
+			return nil, fmt.Errorf("remote archive %s invalid: %w", ref, err)
+		}
+		m, err := s.ReadManifest(ctx, oid)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, RemoteArchiveCandidate{Ref: ref, OID: oid, Origin: m.Origin})
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Ref < candidates[j].Ref })
+	return candidates, nil
+}
+
+// CheckOriginCompatibility enforces repository identity binding across archive commits.
+func CheckOriginCompatibility(existing, candidate archive.Origin, allowOwnerOrVisChange bool) error {
+	if existing.Provider != candidate.Provider || existing.Instance != candidate.Instance {
+		return fmt.Errorf("%w: provider/instance %s/%s != %s/%s",
+			ErrOriginMismatch, existing.Provider, existing.Instance, candidate.Provider, candidate.Instance)
+	}
+	if existing.RepositoryID != candidate.RepositoryID {
+		return fmt.Errorf("%w: repository_id %s != %s (slug %s -> %s)",
+			ErrOriginMismatch, existing.RepositoryID, candidate.RepositoryID, existing.Slug, candidate.Slug)
+	}
+	if existing.OwnerID != candidate.OwnerID && !allowOwnerOrVisChange {
+		return fmt.Errorf("%w: owner_id changed from %s to %s",
+			ErrReauthorizationRequired, existing.OwnerID, candidate.OwnerID)
+	}
+	if existing.Visibility != candidate.Visibility && !allowOwnerOrVisChange {
+		return fmt.Errorf("%w: visibility changed from %s to %s",
+			ErrReauthorizationRequired, existing.Visibility, candidate.Visibility)
+	}
+	if existing.Slug != candidate.Slug {
+		foundAlias := false
+		for _, a := range candidate.Aliases {
+			if a == existing.Slug {
+				foundAlias = true
+				break
+			}
+		}
+		if !foundAlias {
+			return fmt.Errorf("%w: slug changed from %s to %s without recording prior slug in aliases",
+				ErrOriginMismatch, existing.Slug, candidate.Slug)
+		}
+	}
+	return nil
+}
+
+func classifyMissingOrError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "missing") || strings.Contains(msg, "bad object") || strings.Contains(msg, "not a valid object") {
+		return fmt.Errorf("%w: %v", ErrMissingObjects, err)
+	}
+	return err
+}
