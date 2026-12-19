@@ -1,0 +1,369 @@
+package gitstore
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+
+	"github.com/curedbylethe/hypomnema/internal/archive"
+)
+
+// PublishOptions controls safety confirmations and testability hooks during snapshot publication.
+type PublishOptions struct {
+	AcknowledgeDisclosure        bool
+	AllowOwnerOrVisibilityChange bool
+	CommitMessage                string
+	// AfterPrepareHook runs after `update-ref` acknowledges `prepare: ok` and before `commit` is sent.
+	// Returning an error aborts the transaction cleanly (unless the hook killed cmd directly).
+	AfterPrepareHook func(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser) error
+}
+
+// PublishResult summarizes the outcome of a snapshot publication transaction.
+type PublishResult struct {
+	TipOID           string
+	ParentOID        string
+	TreeOID          string
+	Changed          bool
+	Initialized      bool
+	SeededFromRemote string
+	SubtreesReused   int
+	SubtreesCreated  int
+	BlobsWritten     int
+	ActiveHooks      []string
+	Warnings         []string
+}
+
+// Publish validates snap, constructs an incremental Git tree, commits it on the independent
+// orphan forge-history branch, and publishes via an atomic conditional update-ref transaction.
+func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts PublishOptions) (PublishResult, error) {
+	var res PublishResult
+
+	// 1. Validate snapshot and render canonical tree in memory before touching Git objects.
+	files, err := archive.RenderTree(snap)
+	if err != nil {
+		return res, err
+	}
+
+	// 2. Check ownership, worktree occupancy, local tip, and remote-tracking archive tips.
+	if err := s.CheckBranchOwnership(ctx); err != nil {
+		return res, err
+	}
+	localTip, hasLocal, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
+	if err != nil {
+		return res, err
+	}
+	remoteCandidates, err := s.DiscoverRemoteArchives(ctx)
+	if err != nil {
+		return res, err
+	}
+
+	parentOID := ""
+	parentTreeOID := ""
+	var existingOrigin *archive.Origin
+
+	if hasLocal {
+		if _, _, err := s.VerifyAncestryChain(ctx, localTip); err != nil {
+			return res, err
+		}
+		parentOID = localTip
+		// Check local tip against discovered remote-tracking tips for divergence or staleness.
+		for _, rc := range remoteCandidates {
+			if rc.OID == localTip {
+				continue
+			}
+			localIsAnc, err := s.IsAncestor(ctx, localTip, rc.OID)
+			if err != nil {
+				return res, err
+			}
+			if localIsAnc {
+				return res, fmt.Errorf("%w: local %s is behind %s (%s)", ErrLocalBehindRemote, localTip, rc.Ref, rc.OID)
+			}
+			remoteIsAnc, err := s.IsAncestor(ctx, rc.OID, localTip)
+			if err != nil {
+				return res, err
+			}
+			if !remoteIsAnc {
+				return res, fmt.Errorf("%w: local %s diverged from %s (%s)", ErrDivergedHistory, localTip, rc.Ref, rc.OID)
+			}
+		}
+	} else {
+		// No local branch yet: check remote-tracking archives before creating a root.
+		if len(remoteCandidates) > 0 {
+			winner, err := s.selectCompatibleRemoteTip(ctx, remoteCandidates)
+			if err != nil {
+				return res, err
+			}
+			parentOID = winner.OID
+			res.SeededFromRemote = winner.Ref
+		} else {
+			if !opts.AcknowledgeDisclosure {
+				return res, fmt.Errorf("%w: first write creates local branch %s; subsequent broad pushes or mirrors may expose archive history (pass --acknowledge-disclosure)", ErrDisclosureNotAcknowledged, archive.ArchiveRef)
+			}
+			res.Initialized = true
+		}
+	}
+
+	if parentOID != "" {
+		parentManifest, err := s.ReadManifest(ctx, parentOID)
+		if err != nil {
+			return res, err
+		}
+		existingOrigin = &parentManifest.Origin
+		if err := CheckOriginCompatibility(*existingOrigin, snap.Manifest.Origin, opts.AllowOwnerOrVisibilityChange); err != nil {
+			return res, err
+		}
+		oldFiles, err := s.ReadTreeBlobs(ctx, parentOID)
+		if err != nil {
+			return res, err
+		}
+		if err := archive.CheckTreeAdditivePreservation(oldFiles, files); err != nil {
+			return res, err
+		}
+		treeOut, err := s.run(ctx, nil, nil, "rev-parse", parentOID+"^{tree}")
+		if err != nil {
+			return res, err
+		}
+		parentTreeOID = strings.TrimSpace(string(treeOut))
+	}
+
+	// Collect push-risk warnings and active hook metadata (read-only).
+	res.Warnings = s.InspectPushRiskWarnings(ctx)
+	res.ActiveHooks = s.DetectReferenceTransactionHooks(ctx)
+
+	// 3. Build tree incrementally reusing unchanged subtree OIDs.
+	treeStats, err := s.BuildTreeIncremental(ctx, parentTreeOID, files)
+	if err != nil {
+		return res, err
+	}
+	res.TreeOID = treeStats.TreeOID
+	res.ParentOID = parentOID
+	res.SubtreesReused = treeStats.SubtreesReused
+	res.SubtreesCreated = treeStats.SubtreesCreated
+	res.BlobsWritten = treeStats.BlobsWritten
+
+	// Skip creating a duplicate commit when the candidate tree is identical to parent.
+	if parentOID != "" && treeStats.TreeOID == parentTreeOID {
+		if hasLocal {
+			res.TipOID = localTip
+			res.Changed = false
+			return res, nil
+		}
+		// Seed local branch directly to the compatible remote tip with no extra commit.
+		if err := s.commitRefTransaction(ctx, snap.Manifest.Run.End, "", parentOID, opts); err != nil {
+			return res, err
+		}
+		res.TipOID = parentOID
+		res.Changed = true
+		return res, nil
+	}
+
+	// 4. Create the commit object with explicit archive identity (respecting repository signing policy).
+	msg := opts.CommitMessage
+	if msg == "" {
+		msg = fmt.Sprintf("hypomnema: %s snapshot %s (%s)", snap.Manifest.Run.Mode, snap.Manifest.Run.Start, snap.Manifest.Origin.Slug)
+	}
+	commitArgs := []string{"commit-tree", treeStats.TreeOID}
+	if parentOID != "" {
+		commitArgs = append(commitArgs, "-p", parentOID)
+	}
+	commitArgs = append(commitArgs, "-m", msg)
+	commitEnv := WithArchiveIdentity(s.BaseEnv, snap.Manifest.Run.End)
+	commitOut, err := s.run(ctx, commitEnv, nil, commitArgs...)
+	if err != nil {
+		return res, classifyCommitError(err)
+	}
+	newOID := strings.TrimSpace(string(commitOut))
+
+	// 5. Publish atomically via conditional update-ref --no-deref --stdin transaction.
+	expectedOld := ""
+	if hasLocal {
+		expectedOld = localTip
+	}
+	if err := s.commitRefTransaction(ctx, snap.Manifest.Run.End, expectedOld, newOID, opts); err != nil {
+		return res, err
+	}
+	res.TipOID = newOID
+	res.Changed = true
+	return res, nil
+}
+
+func (s *Store) selectCompatibleRemoteTip(ctx context.Context, candidates []RemoteArchiveCandidate) (RemoteArchiveCandidate, error) {
+	if len(candidates) == 1 {
+		return candidates[0], nil
+	}
+	// Multiple remote-tracking tips: pick the unique descendant if all others are ancestors.
+	for i, c := range candidates {
+		allAnc := true
+		for j, other := range candidates {
+			if i == j {
+				continue
+			}
+			ok, err := s.IsAncestor(ctx, other.OID, c.OID)
+			if err != nil {
+				return RemoteArchiveCandidate{}, err
+			}
+			if !ok {
+				allAnc = false
+				break
+			}
+		}
+		if allAnc {
+			return c, nil
+		}
+	}
+	var refs []string
+	for _, c := range candidates {
+		refs = append(refs, fmt.Sprintf("%s=%s", c.Ref, c.OID))
+	}
+	return RemoteArchiveCandidate{}, fmt.Errorf("%w: remote-tracking archives diverged: %s", ErrDivergedHistory, strings.Join(refs, ", "))
+}
+
+func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld, newOID string, opts PublishOptions) error {
+	args := s.gitArgs("update-ref", "--no-deref", "--stdin", "-m", "hypomnema: publish archive snapshot")
+	cmd := exec.CommandContext(ctx, s.GitBin, args...)
+	cmd.Env = WithArchiveIdentity(s.BaseEnv, timestamp)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	reader := bufio.NewReader(stdout)
+
+	readAck := func(want string) error {
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			return fmt.Errorf("missing %q ack: %w (stderr: %s)", want, readErr, strings.TrimSpace(stderr.String()))
+		}
+		got := strings.TrimSpace(line)
+		if got != want {
+			return fmt.Errorf("expected %q, got %q (stderr: %s)", want, got, strings.TrimSpace(stderr.String()))
+		}
+		return nil
+	}
+
+	abortAndWait := func(cause error) error {
+		_, _ = io.WriteString(stdin, "abort\n")
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		return cause
+	}
+
+	if _, err := io.WriteString(stdin, "start\n"); err != nil {
+		return abortAndWait(err)
+	}
+	if err := readAck("start: ok"); err != nil {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		return classifyRefTxError(err, stderr.String())
+	}
+
+	var updateLine string
+	if expectedOld == "" {
+		updateLine = fmt.Sprintf("create %s %s\n", archive.ArchiveRef, newOID)
+	} else {
+		updateLine = fmt.Sprintf("update %s %s %s\n", archive.ArchiveRef, newOID, expectedOld)
+	}
+	if _, err := io.WriteString(stdin, updateLine+"prepare\n"); err != nil {
+		return abortAndWait(err)
+	}
+	if err := readAck("prepare: ok"); err != nil {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		return classifyRefTxError(err, stderr.String())
+	}
+
+	// Re-check symbolic status and worktree occupancy while the ref lock is held.
+	if err := s.CheckBranchOwnership(ctx); err != nil {
+		return abortAndWait(err)
+	}
+
+	if opts.AfterPrepareHook != nil {
+		if err := opts.AfterPrepareHook(ctx, cmd, stdin); err != nil {
+			// Attempt clean abort only if stdin is still open and process is alive.
+			_, _ = io.WriteString(stdin, "abort\n")
+			_ = stdin.Close()
+			_ = cmd.Wait()
+			return err
+		}
+	}
+
+	if _, err := io.WriteString(stdin, "commit\n"); err != nil {
+		return s.recoverAfterLostAck(ctx, newOID, err)
+	}
+	commitAckErr := readAck("commit: ok")
+	_ = stdin.Close()
+	waitErr := cmd.Wait()
+	if commitAckErr != nil || waitErr != nil {
+		combined := commitAckErr
+		if combined == nil {
+			combined = waitErr
+		}
+		return s.recoverAfterLostAck(ctx, newOID, classifyRefTxError(combined, stderr.String()))
+	}
+
+	// Confirm the published ref matches newOID.
+	actual, ok, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
+	if err != nil {
+		return err
+	}
+	if !ok || actual != newOID {
+		return fmt.Errorf("%w: expected %s to resolve to %s, got %q (exists=%t)", ErrConcurrentModification, archive.ArchiveRef, newOID, actual, ok)
+	}
+	return nil
+}
+
+// recoverAfterLostAck conservatively re-reads the archive ref after an ambiguous commit ack.
+// Only treat the write as succeeded if the ref points to newOID or a descendant of newOID.
+func (s *Store) recoverAfterLostAck(ctx context.Context, newOID string, origErr error) error {
+	actual, ok, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
+	if err != nil || !ok {
+		return origErr
+	}
+	if actual == newOID {
+		return nil
+	}
+	if isAnc, ancErr := s.IsAncestor(ctx, newOID, actual); ancErr == nil && isAnc {
+		return nil
+	}
+	return origErr
+}
+
+func classifyCommitError(err error) error {
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "gpg") || strings.Contains(msg, "sign") {
+		return fmt.Errorf("commit signing failed (repository signing policy respected): %w", err)
+	}
+	return err
+}
+
+func classifyRefTxError(err error, stderr string) error {
+	msg := strings.ToLower(err.Error() + " " + stderr)
+	switch {
+	case strings.Contains(msg, "hook declined") || strings.Contains(msg, "reference-transaction"):
+		return fmt.Errorf("%w: %v", ErrHookRejected, err)
+	case strings.Contains(msg, ".lock"):
+		return fmt.Errorf("%w: %v", ErrLockContention, err)
+	case strings.Contains(msg, "is at ") || strings.Contains(msg, "cannot lock ref") || strings.Contains(msg, "already exists"):
+		if strings.Contains(msg, "file exists") || strings.Contains(msg, "unable to create") {
+			return fmt.Errorf("%w: %v", ErrLockContention, err)
+		}
+		return fmt.Errorf("%w: %v", ErrConcurrentModification, err)
+	default:
+		return err
+	}
+}

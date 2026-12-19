@@ -1,0 +1,309 @@
+package gitstore
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/curedbylethe/hypomnema/internal/archive"
+)
+
+// StatusReport reports offline archive state, coverage, unconfirmed records, hooks, and push risks.
+type StatusReport struct {
+	RepoDir        string                        `json:"repo_dir"`
+	CommonDir      string                        `json:"common_dir"`
+	TargetRef      string                        `json:"target_ref"`
+	LocalTip       string                        `json:"local_tip,omitempty"`
+	HasLocal       bool                          `json:"has_local"`
+	RemoteArchives []RemoteArchiveCandidate      `json:"remote_archives,omitempty"`
+	SyncState      string                        `json:"sync_state"`
+	Origin         *archive.Origin               `json:"origin,omitempty"`
+	FormatVersion  int                           `json:"format_version,omitempty"`
+	Run            *archive.RunWindow            `json:"run,omitempty"`
+	Coverage       map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
+	Unconfirmed    []archive.UnconfirmedRecord   `json:"unconfirmed,omitempty"`
+	Limitations    []string                      `json:"limitations,omitempty"`
+	ActiveHooks    []string                      `json:"active_hooks,omitempty"`
+	PushRisks      []PushRisk                    `json:"push_risks,omitempty"`
+}
+
+// VerifyReport separates cryptographic/structural integrity from coverage/completeness limits.
+type VerifyReport struct {
+	Ref               string   `json:"ref"`
+	TipOID            string   `json:"tip_oid,omitempty"`
+	RootOID           string   `json:"root_oid,omitempty"`
+	CommitCount       int      `json:"commit_count"`
+	IntegrityOK       bool     `json:"integrity_ok"`
+	IntegrityErrors   []string `json:"integrity_errors,omitempty"`
+	Shallow           bool     `json:"shallow"`
+	PartialClone      bool     `json:"partial_clone"`
+	HasAdditiveFields bool     `json:"has_additive_fields"`
+	AdditiveFiles     []string `json:"additive_files,omitempty"`
+	// Completeness / coverage details reported separately from integrity.
+	RunMode          string                            `json:"run_mode,omitempty"`
+	Coverage         map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
+	UnconfirmedCount int                               `json:"unconfirmed_count"`
+	Limitations      []string                          `json:"limitations,omitempty"`
+}
+
+// SelectArchiveRef resolves the ref to inspect: explicit refOverride if given, else local
+// refs/heads/forge-history, else a single discovered remote-tracking archive ref.
+func (s *Store) SelectArchiveRef(ctx context.Context, refOverride string) (ref string, oid string, err error) {
+	if refOverride != "" {
+		if isSym, target, symErr := s.IsSymbolicRef(ctx, refOverride); symErr != nil {
+			return "", "", symErr
+		} else if isSym {
+			return "", "", fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, refOverride, target)
+		}
+		id, ok, err := s.ResolveRefStrict(ctx, refOverride)
+		if err != nil {
+			return "", "", err
+		}
+		if !ok {
+			return "", "", fmt.Errorf("%w: ref %s not found", ErrInvalidArchive, refOverride)
+		}
+		return refOverride, id, nil
+	}
+
+	if isSym, target, err := s.IsSymbolicRef(ctx, archive.ArchiveRef); err != nil {
+		return "", "", err
+	} else if isSym {
+		return "", "", fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
+	}
+	if id, ok, err := s.ResolveRefStrict(ctx, archive.ArchiveRef); err != nil {
+		return "", "", err
+	} else if ok {
+		return archive.ArchiveRef, id, nil
+	}
+
+	remotes, err := s.DiscoverRemoteArchives(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if len(remotes) == 1 {
+		return remotes[0].Ref, remotes[0].OID, nil
+	}
+	if len(remotes) > 1 {
+		winner, selErr := s.selectCompatibleRemoteTip(ctx, remotes)
+		if selErr != nil {
+			return "", "", selErr
+		}
+		return winner.Ref, winner.OID, nil
+	}
+	return archive.ArchiveRef, "", nil
+}
+
+// Status produces an offline summary without modifying the repository.
+func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, error) {
+	rep := &StatusReport{
+		RepoDir:     s.RepoDir,
+		CommonDir:   s.CommonDir,
+		TargetRef:   archive.ArchiveRef,
+		ActiveHooks: s.DetectReferenceTransactionHooks(ctx),
+		PushRisks:   s.InspectPushRisks(ctx),
+	}
+
+	localTip, hasLocal, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
+	if err != nil {
+		return nil, err
+	}
+	rep.LocalTip = localTip
+	rep.HasLocal = hasLocal
+
+	remotes, remErr := s.DiscoverRemoteArchives(ctx)
+	if remErr == nil {
+		rep.RemoteArchives = remotes
+	}
+
+	switch {
+	case hasLocal && len(remotes) == 0:
+		rep.SyncState = "local_only"
+	case !hasLocal && len(remotes) == 1:
+		rep.SyncState = "remote_only"
+	case !hasLocal && len(remotes) > 1:
+		rep.SyncState = "multiple_remotes"
+	case !hasLocal:
+		rep.SyncState = "uninitialized"
+	default:
+		rep.SyncState = "in_sync"
+		for _, rc := range remotes {
+			if rc.OID == localTip {
+				continue
+			}
+			localAnc, _ := s.IsAncestor(ctx, localTip, rc.OID)
+			remoteAnc, _ := s.IsAncestor(ctx, rc.OID, localTip)
+			if localAnc {
+				rep.SyncState = "local_behind"
+				break
+			}
+			if !remoteAnc {
+				rep.SyncState = "diverged"
+				break
+			}
+			rep.SyncState = "local_ahead"
+		}
+	}
+
+	ref, oid, err := s.SelectArchiveRef(ctx, refOverride)
+	if err != nil {
+		return rep, err
+	}
+	rep.TargetRef = ref
+	if oid == "" {
+		return rep, nil
+	}
+
+	m, err := s.ReadManifest(ctx, oid)
+	if err != nil {
+		return rep, err
+	}
+	rep.Origin = &m.Origin
+	rep.FormatVersion = m.FormatVersion
+	rep.Run = &m.Run
+	rep.Coverage = m.Coverage
+	rep.Unconfirmed = m.Unconfirmed
+	rep.Limitations = m.Limitations
+	return rep, nil
+}
+
+// Verify runs offline integrity checks against the selected archive ref and reports
+// coverage/completeness metadata separately.
+func (s *Store) Verify(ctx context.Context, refOverride string) (*VerifyReport, error) {
+	rep := &VerifyReport{
+		Ref:         archive.ArchiveRef,
+		IntegrityOK: false,
+	}
+
+	ref, oid, err := s.SelectArchiveRef(ctx, refOverride)
+	if err != nil {
+		rep.IntegrityErrors = append(rep.IntegrityErrors, err.Error())
+		return rep, err
+	}
+	rep.Ref = ref
+	rep.TipOID = oid
+	if oid == "" {
+		rep.IntegrityErrors = append(rep.IntegrityErrors, "archive ref not found")
+		return rep, fmt.Errorf("%w: archive ref %s not found", ErrInvalidArchive, ref)
+	}
+
+	// Detect shallow repository boundaries and partial-clone promisor configuration.
+	if shallowOut, shErr := s.run(ctx, nil, nil, "rev-parse", "--is-shallow-repository"); shErr == nil {
+		if strings.TrimSpace(string(shallowOut)) == "true" {
+			rep.Shallow = true
+			rep.IntegrityErrors = append(rep.IntegrityErrors, "repository is shallow; archive history portability is unverified")
+		}
+	}
+	if pcOut, pcErr := s.run(ctx, nil, nil, "config", "--get-regexp", `^(extensions\.partialclone|remote\..*\.promisor)$`); pcErr == nil && strings.TrimSpace(string(pcOut)) != "" {
+		rep.PartialClone = true
+		rep.IntegrityErrors = append(rep.IntegrityErrors, "partial clone/promisor configuration detected; verify offline object completeness")
+	}
+
+	// Verify all reachable objects exist locally without triggering lazy fetch.
+	missingOut, missErr := s.run(ctx, nil, nil, "rev-list", "--objects", "--missing=print", oid)
+	if missErr != nil {
+		rep.IntegrityErrors = append(rep.IntegrityErrors, classifyMissingOrError(missErr).Error())
+	} else {
+		var missing []string
+		for _, line := range strings.Split(strings.TrimSpace(string(missingOut)), "\n") {
+			if strings.HasPrefix(line, "?") {
+				missing = append(missing, line)
+			}
+		}
+		if len(missing) > 0 {
+			rep.IntegrityErrors = append(rep.IntegrityErrors, fmt.Sprintf("%s: %s", ErrMissingObjects.Error(), strings.Join(missing, ", ")))
+		}
+	}
+
+	// Verify full ancestry chain (0-parent root, 1-parent linear chain, disjoint from source HEAD).
+	rootOID, count, ancErr := s.VerifyAncestryChain(ctx, oid)
+	if ancErr != nil {
+		rep.IntegrityErrors = append(rep.IntegrityErrors, ancErr.Error())
+	} else {
+		rep.RootOID = rootOID
+		rep.CommitCount = count
+	}
+
+	// Run full fsck ignoring unrelated dangling objects from interrupted writes.
+	if _, fsckErr := s.run(ctx, nil, nil, "fsck", "--full", "--no-dangling"); fsckErr != nil {
+		rep.IntegrityErrors = append(rep.IntegrityErrors, "git fsck --full --no-dangling failed: "+fsckErr.Error())
+	}
+
+	// Read and strictly validate the entire tree including schemas, JSON, relationships, and Markdown.
+	files, readErr := s.ReadTreeBlobs(ctx, oid)
+	if readErr != nil {
+		rep.IntegrityErrors = append(rep.IntegrityErrors, readErr.Error())
+	} else {
+		snap, details, valErr := archive.ParseAndValidateTree(files)
+		rep.HasAdditiveFields = details.HasAdditiveFields
+		rep.AdditiveFiles = details.AdditiveFiles
+		if valErr != nil {
+			rep.IntegrityErrors = append(rep.IntegrityErrors, valErr.Error())
+		} else {
+			rep.RunMode = snap.Manifest.Run.Mode
+			rep.Coverage = snap.Manifest.Coverage
+			rep.UnconfirmedCount = len(snap.Manifest.Unconfirmed)
+			rep.Limitations = snap.Manifest.Limitations
+		}
+	}
+
+	if len(rep.IntegrityErrors) == 0 {
+		rep.IntegrityOK = true
+		return rep, nil
+	}
+	if strings.Contains(strings.Join(rep.IntegrityErrors, " "), ErrMissingObjects.Error()) {
+		return rep, fmt.Errorf("%w: %s", ErrMissingObjects, strings.Join(rep.IntegrityErrors, "; "))
+	}
+	return rep, fmt.Errorf("%w: %s", ErrInvalidArchive, strings.Join(rep.IntegrityErrors, "; "))
+}
+
+// ListItems returns a sorted summary list of archived issues and pull requests.
+func (s *Store) ListItems(ctx context.Context, refOverride string) ([]string, error) {
+	_, oid, err := s.SelectArchiveRef(ctx, refOverride)
+	if err != nil {
+		return nil, err
+	}
+	if oid == "" {
+		return nil, fmt.Errorf("%w: archive not initialized", ErrInvalidArchive)
+	}
+	files, err := s.ReadTreeBlobs(ctx, oid)
+	if err != nil {
+		return nil, err
+	}
+	snap, _, err := archive.ParseAndValidateTree(files)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, iss := range snap.Issues {
+		lines = append(lines, fmt.Sprintf("issue #%d [%s] %s", iss.Number, iss.State, iss.Title))
+	}
+	for _, pr := range snap.PullRequests {
+		state := pr.State
+		if pr.MergedAt != nil {
+			state = "merged"
+		}
+		lines = append(lines, fmt.Sprintf("pr    #%d [%s] %s", pr.Number, state, pr.Title))
+	}
+	sort.Strings(lines)
+	return lines, nil
+}
+
+// ReadFile reads one validated archive path directly from the Git tree without touching the worktree.
+func (s *Store) ReadFile(ctx context.Context, refOverride, archivePath string) ([]byte, error) {
+	if _, err := archive.ClassifyPath(archivePath); err != nil {
+		return nil, err
+	}
+	_, oid, err := s.SelectArchiveRef(ctx, refOverride)
+	if err != nil {
+		return nil, err
+	}
+	if oid == "" {
+		return nil, fmt.Errorf("%w: archive not initialized", ErrInvalidArchive)
+	}
+	raw, err := s.run(ctx, nil, nil, "cat-file", "-p", oid+":"+archivePath)
+	if err != nil {
+		return nil, classifyMissingOrError(err)
+	}
+	return raw, nil
+}
