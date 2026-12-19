@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,8 +20,12 @@ import (
 	"github.com/curedbylethe/hypomnema/internal/gitstore"
 )
 
-// version is overridable at build time via -ldflags "-X main.version=...".
-var version = "v0.1.0-dev"
+// Build metadata overridable at build time via -ldflags.
+var (
+	version   = "v0.1.0-dev"
+	commit    = ""
+	buildDate = ""
+)
 
 type cliConfig struct {
 	apiBaseURL string
@@ -60,10 +66,21 @@ func runWithConfig(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 
 	switch cmd {
 	case "--version", "-v", "version":
-		fmt.Fprintf(stdout, "hypomnema git-forge %s (format v%d)\n", version, archive.FormatVersion)
+		fmt.Fprintln(stdout, formatVersion())
 		return 0
-	case "--help", "-h", "help":
+	case "--help", "-h":
 		printUsage(stdout)
+		return 0
+	case "help":
+		if len(rest) == 0 {
+			printUsage(stdout)
+			return 0
+		}
+		if err := printCommandHelp(stdout, rest[0]); err != nil {
+			fmt.Fprintf(stderr, "git-forge: %v\n", err)
+			printUsage(stderr)
+			return 2
+		}
 		return 0
 	case "archive":
 		return cmdArchive(rest, cfg, stdout, stderr)
@@ -84,17 +101,306 @@ func runWithConfig(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	}
 }
 
+func formatVersion() string {
+	var meta []string
+	meta = append(meta, fmt.Sprintf("format v%d", archive.FormatVersion))
+	if commit != "" {
+		meta = append(meta, "commit "+shortOID(commit))
+	}
+	if buildDate != "" {
+		meta = append(meta, "built "+buildDate)
+	}
+	return fmt.Sprintf("hypomnema git-forge %s (%s)", version, strings.Join(meta, ", "))
+}
+
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage: git forge <command> [flags]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")
 	fmt.Fprintln(w, "  archive          Capture an initial full GitHub.com REST baseline into forge-history")
 	fmt.Fprintln(w, "  sync             Incrementally synchronize forge-history (--full for reconciliation)")
-	fmt.Fprintln(w, "  status           Show archive binding, API/access context, coverage, unconfirmed records, hooks, and push risks")
+	fmt.Fprintln(w, "  status           Show archive binding, freshness, coverage, uncertainty, hooks, and push risks")
 	fmt.Fprintln(w, "  verify           Verify object integrity, ancestry, schemas, records, and Markdown transcripts")
 	fmt.Fprintln(w, "  inspect          Browse archived records offline (list | issue <N> | pr <N> | file <path>)")
 	fmt.Fprintln(w, "  snapshot import  Validate and publish a local snapshot fixture directory into forge-history")
 	fmt.Fprintln(w, "  version          Print version and archive format version")
+	fmt.Fprintln(w, "  help [command]   Show help for a command")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Run 'git forge help <command>' or 'git forge <command> --help' for command details.")
+}
+
+func printCommandHelp(w io.Writer, cmd string) error {
+	switch cmd {
+	case "archive":
+		fmt.Fprintln(w, "usage: git forge archive --acknowledge-disclosure [flags]")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Capture an initial full GitHub.com REST (2026-03-10) baseline into refs/heads/forge-history.")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Flags:")
+		fmt.Fprintln(w, "  --acknowledge-disclosure  Required on first write; future broad pushes may expose archive history")
+		fmt.Fprintln(w, "  --repo-dir <dir>          Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --remote <name>           Git remote name pointing to GitHub.com")
+		fmt.Fprintln(w, "  --repo <owner/repo>       Explicit GitHub slug (mutually exclusive with --remote)")
+		fmt.Fprintln(w, "  --allow-source-mismatch   Allow --repo to differ from origin remote")
+		fmt.Fprintln(w, "  --overlap-seconds <n>     Incremental overlap window recorded in manifest (default 300)")
+		fmt.Fprintln(w, "  --token-file <path>       Read-only GitHub token file (overrides env vars)")
+		fmt.Fprintln(w, "  --quiet                   Suppress progress output on stderr")
+		fmt.Fprintln(w, "  --json                    Emit JSON summary on stdout")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Auth (optional): --token-file, HYPOMNEMA_GITHUB_TOKEN, GITHUB_TOKEN, or GH_TOKEN.")
+		fmt.Fprintln(w, "Safety: Never pushes, fetches, edits .git/config, installs hooks, or touches source refs.")
+		return nil
+	case "sync":
+		fmt.Fprintln(w, "usage: git forge sync [--full] [flags]")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Synchronize an existing refs/heads/forge-history archive from GitHub.com REST (2026-03-10).")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Flags:")
+		fmt.Fprintln(w, "  --full                    Reconcile all PR reviews and probe absent records")
+		fmt.Fprintln(w, "  --repo-dir <dir>          Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --remote <name>           Git remote name pointing to GitHub.com")
+		fmt.Fprintln(w, "  --repo <owner/repo>       Explicit GitHub slug (mutually exclusive with --remote)")
+		fmt.Fprintln(w, "  --allow-source-mismatch   Allow --repo to differ from origin remote")
+		fmt.Fprintln(w, "  --allow-owner-change      Authorize origin owner_id or visibility changes")
+		fmt.Fprintln(w, "  --overlap-seconds <n>     Incremental overlap window in seconds (default 300)")
+		fmt.Fprintln(w, "  --token-file <path>       Read-only GitHub token file (overrides env vars)")
+		fmt.Fprintln(w, "  --quiet                   Suppress progress output on stderr")
+		fmt.Fprintln(w, "  --json                    Emit JSON summary on stdout")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Auth (optional): --token-file, HYPOMNEMA_GITHUB_TOKEN, GITHUB_TOKEN, or GH_TOKEN.")
+		return nil
+	case "status":
+		fmt.Fprintln(w, "usage: git forge status [flags]")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Show offline archive identity, sync state, freshness, coverage, uncertainty, exclusions, hooks, and push risks.")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Flags:")
+		fmt.Fprintln(w, "  --repo-dir <dir>  Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --ref <ref>       Explicit archive ref to inspect")
+		fmt.Fprintln(w, "  --json            Emit JSON report on stdout")
+		return nil
+	case "verify":
+		fmt.Fprintln(w, "usage: git forge verify [flags]")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Verify archive integrity (objects, ancestry, schemas, JSON, relations, Markdown) separately from coverage.")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Flags:")
+		fmt.Fprintln(w, "  --repo-dir <dir>  Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --ref <ref>       Explicit archive ref to verify")
+		fmt.Fprintln(w, "  --json            Emit JSON report on stdout")
+		return nil
+	case "inspect":
+		fmt.Fprintln(w, "usage: git forge inspect [flags] <list | issue <N> | pr <N> | file <path>>")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Browse archived records offline without modifying the working tree.")
+		fmt.Fprintln(w, "Flags may appear before or after the subcommand and arguments.")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Flags:")
+		fmt.Fprintln(w, "  --repo-dir <dir>  Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --ref <ref>       Explicit archive ref to inspect")
+		fmt.Fprintln(w, "  --json            Emit canonical JSON instead of Markdown transcript")
+		return nil
+	case "snapshot":
+		fmt.Fprintln(w, "usage: git forge snapshot import --from <dir> [flags]")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Validate and publish a local canonical JSON snapshot fixture directory into refs/heads/forge-history.")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Flags:")
+		fmt.Fprintln(w, "  --from <dir>              Snapshot fixture directory (required)")
+		fmt.Fprintln(w, "  --repo-dir <dir>          Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --acknowledge-disclosure  Required on first write")
+		fmt.Fprintln(w, "  --allow-owner-change      Authorize origin owner_id or visibility changes")
+		fmt.Fprintln(w, "  --json                    Emit JSON result on stdout")
+		return nil
+	case "version":
+		fmt.Fprintln(w, "usage: git forge version")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Print Hypomnema CLI version and archive format version.")
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q", cmd)
+	}
+}
+
+func parseCommandFlags(fs *flag.FlagSet, args []string, cmd string, stdout, stderr io.Writer) (done bool, code int) {
+	// Suppress Go's automatic flag.Usage write on -h/--help so stdout carries our clean help alone.
+	fs.Usage = func() {}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_ = printCommandHelp(stdout, cmd)
+			return true, 0
+		}
+		return true, 2
+	}
+	return false, 0
+}
+
+func rejectExtraArgs(cmd string, pos []string, stderr io.Writer) bool {
+	if len(pos) == 0 {
+		return false
+	}
+	fmt.Fprintf(stderr, "%s error: unexpected positional argument %q\n", cmd, pos[0])
+	if (cmd == "archive" || cmd == "sync") && strings.Contains(pos[0], "/") {
+		fmt.Fprintf(stderr, "hint: use --repo %s to specify a GitHub repository explicitly\n", pos[0])
+	}
+	return true
+}
+
+func reorderInspectArgs(args []string) []string {
+	var flags, pos []string
+	valueFlags := map[string]bool{
+		"--repo-dir": true, "-repo-dir": true,
+		"--ref": true, "-ref": true,
+	}
+	boolFlags := map[string]bool{
+		"--json": true, "-json": true,
+		"--help": true, "-help": true, "-h": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i:]...)
+			break
+		}
+		if boolFlags[a] || strings.HasPrefix(a, "--json=") || strings.HasPrefix(a, "-json=") ||
+			strings.HasPrefix(a, "--repo-dir=") || strings.HasPrefix(a, "-repo-dir=") ||
+			strings.HasPrefix(a, "--ref=") || strings.HasPrefix(a, "-ref=") {
+			flags = append(flags, a)
+			continue
+		}
+		if valueFlags[a] && i+1 < len(args) {
+			flags = append(flags, a, args[i+1])
+			i++
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
+var limitationDescriptions = map[string]string{
+	"non_atomic_remote_scan":                "GitHub REST has no shared snapshot token across endpoints.",
+	"no_edit_backfill":                      "Historical comment/body edits made between runs are not backfilled.",
+	"no_thread_resolution":                  "REST does not expose GraphQL review-thread resolution state.",
+	"partial_review_coverage_since_last_full": "Incremental sync only refreshed reviews on affected PRs; run 'git forge sync --full'.",
+}
+
+func oldestNonExcludedLastFull(coverage map[string]archive.FamilyCoverage) string {
+	oldest := ""
+	for _, fam := range archive.RequiredCoverageFamilies {
+		cov, ok := coverage[fam]
+		if !ok || cov.Mode == "excluded" || cov.LastFull == nil {
+			continue
+		}
+		if oldest == "" || *cov.LastFull < oldest {
+			oldest = *cov.LastFull
+		}
+	}
+	return oldest
+}
+
+func formatExcludedFamilies(excluded map[string]string) string {
+	if len(excluded) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(excluded))
+	for k := range excluded {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s (%s)", k, excluded[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatReasonCounts(byReason map[string]int) string {
+	if len(byReason) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(byReason))
+	for k := range byReason {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, byReason[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func actionableHint(err error, accessClass string) string {
+	switch {
+	case errors.Is(err, gitstore.ErrDisclosureNotAcknowledged):
+		return "review push-risk warnings above, then re-run with --acknowledge-disclosure"
+	case errors.Is(err, github.ErrAuthFailed):
+		return "check that your GitHub token is valid, unexpired, and supplied via --token-file or HYPOMNEMA_GITHUB_TOKEN/GITHUB_TOKEN/GH_TOKEN"
+	case errors.Is(err, github.ErrForbidden):
+		return "verify read-only repository, issues, and pull requests permissions for your token"
+	case errors.Is(err, github.ErrSSORequired):
+		return "authorize your token for the organization's SAML SSO before retrying"
+	case errors.Is(err, github.ErrRateLimitExhausted):
+		if accessClass == "anonymous" || accessClass == "" {
+			return "anonymous GitHub limit is 60 req/hr; supply a read-only token via --token-file or GITHUB_TOKEN"
+		}
+		return "wait for the GitHub rate-limit reset window and retry"
+	case errors.Is(err, github.ErrAccessDowngraded):
+		return "supply a read-only token matching the previous authenticated access class"
+	case errors.Is(err, github.ErrSourceMismatch):
+		return "check origin remote URL or pass --allow-source-mismatch to override intentionally"
+	case errors.Is(err, gitstore.ErrReauthorizationRequired):
+		return "confirm the new repository owner or visibility, then re-run with --allow-owner-change"
+	case errors.Is(err, gitstore.ErrLocalBehindRemote):
+		return "fetch and fast-forward refs/heads/forge-history manually from the reviewed remote before syncing"
+	case errors.Is(err, gitstore.ErrDivergedHistory):
+		return "reconcile diverged forge-history tips manually before writing; inspect with 'git forge status'"
+	case errors.Is(err, gitstore.ErrConcurrentModification):
+		return "another writer updated forge-history mid-run; re-run sync against the latest tip"
+	case errors.Is(err, gitstore.ErrLockContention):
+		return "wait for the active Git operation to finish or inspect stale .lock files manually (Hypomnema never deletes locks)"
+	case errors.Is(err, gitstore.ErrBranchCheckedOut):
+		return "switch HEAD/worktrees away from forge-history before writing to the archive"
+	case errors.Is(err, gitstore.ErrHookRejected):
+		return "inspect repository reference-transaction hooks reported by 'git forge status'"
+	case errors.Is(err, gitstore.ErrHostileEnvironment):
+		return "unset inherited GIT_* override environment variables before running git forge"
+	case errors.Is(err, github.ErrSaturatedTimestamp):
+		return "an updated_at bucket hit pagination limits with no safe advance; retry later or narrow scope"
+	case errors.Is(err, github.ErrFeatureDisabled):
+		return "re-enable the GitHub feature or verify records were legitimately deleted/transferred before retrying"
+	case errors.Is(err, github.ErrFeatureFlagsChanged):
+		return "repository features changed mid-run; re-run sync so the transition is handled cleanly"
+	case errors.Is(err, archive.ErrUnsupportedVersion):
+		return "upgrade git-forge to a version supporting this archive format_version"
+	default:
+		return ""
+	}
+}
+
+func emitCLIError(stderr io.Writer, cmd string, err error, tok, accessClass string) int {
+	if errors.Is(err, context.Canceled) {
+		if cmd == "archive" || cmd == "sync" {
+			fmt.Fprintf(stderr, "%s canceled; refs/heads/forge-history and checkpoints were not modified\n", cmd)
+		} else {
+			fmt.Fprintf(stderr, "%s canceled\n", cmd)
+		}
+		return 130
+	}
+	fmt.Fprintf(stderr, "%s error: %s\n", cmd, github.RedactToken(err.Error(), tok))
+	if hint := actionableHint(err, accessClass); hint != "" {
+		fmt.Fprintf(stderr, "hint: %s\n", hint)
+	}
+	return 1
+}
+
+func printDisclosureWarning(stderr io.Writer, st *gitstore.Store, ctx context.Context) {
+	fmt.Fprintf(stderr, "disclosure: first write creates local orphan branch %s (no Git network writes performed).\n", archive.ArchiveRef)
+	fmt.Fprintln(stderr, "disclosure: future broad pushes (git push --all, git push --mirror, wildcards) or backups may expose full archive history including prior edits and embedded secrets.")
+	for _, r := range st.InspectPushRisks(ctx) {
+		fmt.Fprintf(stderr, "push-risk [%s]: %s\n", r.Kind, r.Message)
+	}
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -129,7 +435,10 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	tokenFile := fs.String("token-file", "", "Optional path to file containing a read-only GitHub token")
 	quiet := fs.Bool("quiet", false, "Suppress progress messages")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	if err := fs.Parse(args); err != nil {
+	if done, code := parseCommandFlags(fs, args, "archive", stdout, stderr); done {
+		return code
+	}
+	if rejectExtraArgs("archive", fs.Args(), stderr) {
 		return 2
 	}
 	overlapSet := false
@@ -148,25 +457,22 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 
 	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
 	if err != nil {
-		fmt.Fprintf(stderr, "archive error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	if err := st.CheckBranchOwnership(ctx); err != nil {
-		fmt.Fprintf(stderr, "archive error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	existingRef, existingOID, err := st.SelectArchiveRef(ctx, "")
 	if err != nil {
-		fmt.Fprintf(stderr, "archive error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	if existingOID != "" {
 		fmt.Fprintf(stderr, "archive error: archive already exists at %s (%s); use 'git forge sync' or 'git forge sync --full'\n", existingRef, existingOID)
 		return 1
 	}
 	if !*ack {
-		fmt.Fprintf(stderr, "archive error: %v: first write creates local branch %s; subsequent broad pushes or mirrors may expose archive history (pass --acknowledge-disclosure)\n", gitstore.ErrDisclosureNotAcknowledged, archive.ArchiveRef)
-		return 1
+		printDisclosureWarning(stderr, st, ctx)
+		return emitCLIError(stderr, "archive", gitstore.ErrDisclosureNotAcknowledged, "", "")
 	}
 
 	src, err := github.ResolveSource(ctx, st, github.SourceOptions{
@@ -175,13 +481,11 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		AllowSourceMismatch: *allowMismatch,
 	}, nil)
 	if err != nil {
-		fmt.Fprintf(stderr, "archive error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	tok, tokSrc, err := github.ResolveToken(*tokenFile, os.Getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "archive error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	if !*quiet && !*asJSON {
 		fmt.Fprintf(stderr, "Archiving GitHub %s into %s (ref %s, auth=%s)\n", src.Slug, st.CommonDir, archive.ArchiveRef, tokSrc)
@@ -195,8 +499,7 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		Progress:   newProgressReporter(stderr, !*quiet && !*asJSON),
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "archive error: %s\n", github.RedactToken(err.Error(), tok))
-		return 1
+		return emitCLIError(stderr, "archive", err, tok, "")
 	}
 
 	res, err := github.CollectBaseline(ctx, client, github.RunOptions{
@@ -206,18 +509,19 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		OverlapSecondsSet: overlapSet,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "archive error: %s\n", github.RedactToken(err.Error(), tok))
-		return 1
+		return emitCLIError(stderr, "archive", err, tok, client.AccessClass())
 	}
 
+	if !*quiet && !*asJSON {
+		fmt.Fprintf(stderr, "[gitstore] publish: writing archive snapshot to %s\n", archive.ArchiveRef)
+	}
 	empty := ""
 	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
 		AcknowledgeDisclosure: true,
 		ExpectedParentOID:     &empty,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "archive error: %s\n", github.RedactToken(err.Error(), tok))
-		return 1
+		return emitCLIError(stderr, "archive", err, tok, client.AccessClass())
 	}
 
 	summary := commandSummary{
@@ -248,7 +552,10 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	tokenFile := fs.String("token-file", "", "Optional path to file containing a read-only GitHub token")
 	quiet := fs.Bool("quiet", false, "Suppress progress messages")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	if err := fs.Parse(args); err != nil {
+	if done, code := parseCommandFlags(fs, args, "sync", stdout, stderr); done {
+		return code
+	}
+	if rejectExtraArgs("sync", fs.Args(), stderr) {
 		return 2
 	}
 	overlapSet := false
@@ -267,17 +574,14 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 
 	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
 	if err != nil {
-		fmt.Fprintf(stderr, "sync error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "sync", err, "", "")
 	}
 	if err := st.CheckBranchOwnership(ctx); err != nil {
-		fmt.Fprintf(stderr, "sync error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "sync", err, "", "")
 	}
 	_, baseOID, prevSnap, err := st.LoadSnapshot(ctx, "")
 	if err != nil {
-		fmt.Fprintf(stderr, "sync error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "sync", err, "", "")
 	}
 	if baseOID == "" || prevSnap == nil {
 		fmt.Fprintln(stderr, "sync error: archive not initialized; run 'git forge archive --acknowledge-disclosure' first")
@@ -287,12 +591,10 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	// Fail fast on remote-tracking divergence or staleness before spending API quota.
 	if status, sErr := st.Status(ctx, ""); sErr == nil {
 		if status.SyncState == "local_behind" {
-			fmt.Fprintf(stderr, "sync error: %v\n", gitstore.ErrLocalBehindRemote)
-			return 1
+			return emitCLIError(stderr, "sync", gitstore.ErrLocalBehindRemote, "", prevSnap.Manifest.Access.Class)
 		}
-		if status.SyncState == "diverged" {
-			fmt.Fprintf(stderr, "sync error: %v\n", gitstore.ErrDivergedHistory)
-			return 1
+		if status.SyncState == "diverged" || status.SyncState == "remotes_diverged" {
+			return emitCLIError(stderr, "sync", gitstore.ErrDivergedHistory, "", prevSnap.Manifest.Access.Class)
 		}
 	}
 
@@ -302,13 +604,11 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		AllowSourceMismatch: *allowMismatch,
 	}, &prevSnap.Manifest.Origin)
 	if err != nil {
-		fmt.Fprintf(stderr, "sync error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "sync", err, "", prevSnap.Manifest.Access.Class)
 	}
 	tok, tokSrc, err := github.ResolveToken(*tokenFile, os.Getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "sync error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "sync", err, "", prevSnap.Manifest.Access.Class)
 	}
 	modeLabel := "incremental"
 	if *full {
@@ -326,8 +626,7 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		Progress:   newProgressReporter(stderr, !*quiet && !*asJSON),
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "sync error: %s\n", github.RedactToken(err.Error(), tok))
-		return 1
+		return emitCLIError(stderr, "sync", err, tok, "")
 	}
 
 	res, err := github.Sync(ctx, client, prevSnap, github.RunOptions{
@@ -339,17 +638,18 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		AllowOwnerOrVisibilityChange: *allowOwnerChange,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "sync error: %s\n", github.RedactToken(err.Error(), tok))
-		return 1
+		return emitCLIError(stderr, "sync", err, tok, client.AccessClass())
 	}
 
+	if !*quiet && !*asJSON {
+		fmt.Fprintf(stderr, "[gitstore] publish: writing archive snapshot to %s\n", archive.ArchiveRef)
+	}
 	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
 		AllowOwnerOrVisibilityChange: *allowOwnerChange,
 		ExpectedParentOID:            &baseOID,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "sync error: %s\n", github.RedactToken(err.Error(), tok))
-		return 1
+		return emitCLIError(stderr, "sync", err, tok, client.AccessClass())
 	}
 
 	summary := commandSummary{
@@ -402,6 +702,9 @@ func printCommandSummary(s commandSummary, stdout, stderr io.Writer, asJSON bool
 			s.Reconciliation.ClearedUnconfirmed)
 	}
 	fmt.Fprintf(stdout, "Unconfirmed: %d\n", s.Unconfirmed)
+	if s.Publish.Initialized {
+		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", archive.ArchiveRef)
+	}
 	for _, w := range s.Publish.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
 	}
@@ -457,20 +760,22 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
 	ref := fs.String("ref", "", "Optional explicit archive ref to inspect")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	if err := fs.Parse(args); err != nil {
+	if done, code := parseCommandFlags(fs, args, "status", stdout, stderr); done {
+		return code
+	}
+	if rejectExtraArgs("status", fs.Args(), stderr) {
 		return 2
 	}
 
-	ctx := context.Background()
+	ctx, stop := signalContext()
+	defer stop()
 	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
 	if err != nil {
-		fmt.Fprintf(stderr, "status error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "status", err, "", "")
 	}
 	rep, err := st.Status(ctx, *ref)
 	if err != nil {
-		fmt.Fprintf(stderr, "status error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "status", err, "", "")
 	}
 	if *asJSON {
 		if err := writeJSON(stdout, rep); err != nil {
@@ -480,38 +785,54 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	fmt.Fprintf(stdout, "Repository: %s\n", rep.RepoDir)
-	fmt.Fprintf(stdout, "Common dir: %s\n", rep.CommonDir)
-	fmt.Fprintf(stdout, "Target ref: %s\n", rep.TargetRef)
-	fmt.Fprintf(stdout, "Sync state: %s\n", rep.SyncState)
+	fmt.Fprintln(stdout, "Archive / Identity:")
+	fmt.Fprintf(stdout, "  Repository: %s\n", rep.RepoDir)
+	fmt.Fprintf(stdout, "  Common dir: %s\n", rep.CommonDir)
+	fmt.Fprintf(stdout, "  Target ref: %s\n", rep.TargetRef)
+	fmt.Fprintf(stdout, "  Sync state: %s\n", rep.SyncState)
 	if rep.LocalTip != "" {
-		fmt.Fprintf(stdout, "Local tip:  %s\n", rep.LocalTip)
+		fmt.Fprintf(stdout, "  Local tip:  %s\n", rep.LocalTip)
 	}
 	for _, rc := range rep.RemoteArchives {
-		fmt.Fprintf(stdout, "Remote ref: %s (%s)\n", rc.Ref, rc.OID)
+		fmt.Fprintf(stdout, "  Remote ref: %s (%s)\n", rc.Ref, rc.OID)
 	}
 	if rep.Origin != nil {
-		fmt.Fprintf(stdout, "Origin:     %s/%s %s (repo_id=%s, owner_id=%s, visibility=%s)\n",
+		fmt.Fprintf(stdout, "  Origin:     %s/%s %s (repo_id=%s, owner_id=%s, visibility=%s)\n",
 			rep.Origin.Provider, rep.Origin.Instance, rep.Origin.Slug,
 			rep.Origin.RepositoryID, rep.Origin.OwnerID, rep.Origin.Visibility)
 		if len(rep.Origin.Aliases) > 0 {
-			fmt.Fprintf(stdout, "Aliases:    %s\n", strings.Join(rep.Origin.Aliases, ", "))
+			fmt.Fprintf(stdout, "  Aliases:    %s\n", strings.Join(rep.Origin.Aliases, ", "))
 		}
-		fmt.Fprintf(stdout, "Format:     v%d\n", rep.FormatVersion)
+		fmt.Fprintf(stdout, "  Format:     v%d\n", rep.FormatVersion)
 	}
 	if rep.APIVersion != "" {
-		fmt.Fprintf(stdout, "API ver:    %s\n", rep.APIVersion)
+		fmt.Fprintf(stdout, "  API ver:    %s\n", rep.APIVersion)
 	}
 	if rep.Access != nil {
-		fmt.Fprintf(stdout, "Access:     %s (has_issues=%t, has_pull_requests=%t)\n",
+		fmt.Fprintf(stdout, "  Access:     %s (has_issues=%t, has_pull_requests=%t)\n",
 			rep.Access.Class, rep.Access.Features.HasIssues, rep.Access.Features.HasPullRequests)
 	}
-	if rep.Run != nil {
-		fmt.Fprintf(stdout, "Latest run: %s (%s to %s, overlap=%ds)\n",
-			rep.Run.Mode, rep.Run.Start, rep.Run.End, rep.Run.OverlapSeconds)
+	switch rep.SyncState {
+	case "uninitialized":
+		fmt.Fprintln(stdout, "  Next step:  run 'git forge archive --acknowledge-disclosure' to create the initial baseline")
+	case "remote_only":
+		fmt.Fprintln(stdout, "  Next step:  archive discovered offline on remote-tracking ref; 'git forge sync' continues it without a second root")
+	case "local_behind":
+		fmt.Fprintln(stdout, "  Next step:  fast-forward refs/heads/forge-history from the reviewed remote before syncing")
+	case "diverged", "remotes_diverged":
+		fmt.Fprintln(stdout, "  Next step:  resolve diverged forge-history tips manually before syncing")
 	}
-	if len(rep.Coverage) > 0 {
-		fmt.Fprintln(stdout, "Coverage:")
+
+	if rep.Run != nil || len(rep.Coverage) > 0 {
+		fmt.Fprintln(stdout)
+		fmt.Fprintln(stdout, "Freshness & Coverage (distinct from integrity):")
+		if rep.Run != nil {
+			fmt.Fprintf(stdout, "  Latest run: %s (%s to %s, overlap=%ds)\n",
+				rep.Run.Mode, rep.Run.Start, rep.Run.End, rep.Run.OverlapSeconds)
+		}
+		if oldest := oldestNonExcludedLastFull(rep.Coverage); oldest != "" {
+			fmt.Fprintf(stdout, "  Oldest full: %s\n", oldest)
+		}
 		for _, fam := range archive.RequiredCoverageFamilies {
 			cov, ok := rep.Coverage[fam]
 			if !ok {
@@ -520,26 +841,51 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, formatCoverageLine(fam, cov))
 		}
 		if needsFullFreshnessHint(rep.Coverage) {
-			fmt.Fprintln(stdout, "Freshness:  incremental coverage present; run 'git forge sync --full' periodically to reconcile untouched reviews and absent records")
+			fmt.Fprintln(stdout, "  Freshness:  incremental coverage present; run 'git forge sync --full' periodically to reconcile untouched reviews and absent records")
 		}
+		fmt.Fprintln(stdout, "  Offline:    local and remote-tracking refs cannot verify remote freshness without syncing")
 	}
-	fmt.Fprintf(stdout, "Unconfirmed: %d\n", len(rep.Unconfirmed))
+
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, "Uncertainty / Unconfirmed Records:")
+	if reasons := formatReasonCounts(rep.UnconfirmedByReason); reasons != "" {
+		fmt.Fprintf(stdout, "  Unconfirmed: %d (%s; prior bytes retained)\n", len(rep.Unconfirmed), reasons)
+	} else {
+		fmt.Fprintf(stdout, "  Unconfirmed: %d\n", len(rep.Unconfirmed))
+	}
 	for _, u := range rep.Unconfirmed {
-		fmt.Fprintf(stdout, "  - %s (%s since %s): %s\n", u.Path, u.Reason, u.Since, u.Evidence)
+		fmt.Fprintf(stdout, "    - %s (%s since %s): %s\n", u.Path, u.Reason, u.Since, u.Evidence)
 	}
-	if len(rep.Limitations) > 0 {
-		fmt.Fprintf(stdout, "Limitations: %s\n", strings.Join(rep.Limitations, ", "))
-	}
-	if len(rep.ActiveHooks) > 0 {
-		fmt.Fprintf(stdout, "Active reference-transaction hooks: %d\n", len(rep.ActiveHooks))
-		for _, h := range rep.ActiveHooks {
-			fmt.Fprintf(stdout, "  - %s\n", h)
+
+	if len(rep.ExcludedFamilies) > 0 || len(rep.Limitations) > 0 {
+		fmt.Fprintln(stdout)
+		fmt.Fprintln(stdout, "Known Exclusions & Limitations:")
+		if excl := formatExcludedFamilies(rep.ExcludedFamilies); excl != "" {
+			fmt.Fprintf(stdout, "  Excluded:    %s\n", excl)
+		}
+		for _, lim := range rep.Limitations {
+			if desc, ok := limitationDescriptions[lim]; ok {
+				fmt.Fprintf(stdout, "  - %s: %s\n", lim, desc)
+			} else {
+				fmt.Fprintf(stdout, "  - %s\n", lim)
+			}
 		}
 	}
-	if len(rep.PushRisks) > 0 {
-		fmt.Fprintln(stdout, "Push-risk warnings:")
-		for _, r := range rep.PushRisks {
-			fmt.Fprintf(stdout, "  - [%s] %s\n", r.Kind, r.Message)
+
+	if len(rep.ActiveHooks) > 0 || len(rep.PushRisks) > 0 {
+		fmt.Fprintln(stdout)
+		fmt.Fprintln(stdout, "Hooks & Publication-Risk Diagnostics:")
+		if len(rep.ActiveHooks) > 0 {
+			fmt.Fprintf(stdout, "  Active reference-transaction hooks: %d\n", len(rep.ActiveHooks))
+			for _, h := range rep.ActiveHooks {
+				fmt.Fprintf(stdout, "    - %s\n", h)
+			}
+		}
+		if len(rep.PushRisks) > 0 {
+			fmt.Fprintln(stdout, "  Push-risk warnings:")
+			for _, r := range rep.PushRisks {
+				fmt.Fprintf(stdout, "    - [%s] %s\n", r.Kind, r.Message)
+			}
 		}
 	}
 	return 0
@@ -551,15 +897,18 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
 	ref := fs.String("ref", "", "Optional explicit archive ref to verify")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	if err := fs.Parse(args); err != nil {
+	if done, code := parseCommandFlags(fs, args, "verify", stdout, stderr); done {
+		return code
+	}
+	if rejectExtraArgs("verify", fs.Args(), stderr) {
 		return 2
 	}
 
-	ctx := context.Background()
+	ctx, stop := signalContext()
+	defer stop()
 	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
 	if err != nil {
-		fmt.Fprintf(stderr, "verify error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "verify", err, "", "")
 	}
 	rep, _ := st.Verify(ctx, *ref)
 	if *asJSON {
@@ -609,9 +958,15 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintln(stdout)
-	fmt.Fprintln(stdout, "Coverage / Completeness (distinct from integrity):")
-	if rep.RunMode != "" {
+	fmt.Fprintln(stdout, "Freshness & Coverage (distinct from integrity):")
+	if rep.Run != nil {
+		fmt.Fprintf(stdout, "  Latest run:  %s (%s to %s, overlap=%ds)\n",
+			rep.Run.Mode, rep.Run.Start, rep.Run.End, rep.Run.OverlapSeconds)
+	} else if rep.RunMode != "" {
 		fmt.Fprintf(stdout, "  Run mode:    %s\n", rep.RunMode)
+	}
+	if oldest := oldestNonExcludedLastFull(rep.Coverage); oldest != "" {
+		fmt.Fprintf(stdout, "  Oldest full: %s\n", oldest)
 	}
 	for _, fam := range archive.RequiredCoverageFamilies {
 		cov, ok := rep.Coverage[fam]
@@ -623,9 +978,29 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	if needsFullFreshnessHint(rep.Coverage) {
 		fmt.Fprintln(stdout, "  Freshness:   incremental coverage present; run 'git forge sync --full' periodically")
 	}
-	fmt.Fprintf(stdout, "  Unconfirmed: %d\n", rep.UnconfirmedCount)
-	if len(rep.Limitations) > 0 {
-		fmt.Fprintf(stdout, "  Limitations: %s\n", strings.Join(rep.Limitations, ", "))
+	fmt.Fprintln(stdout, "  Offline:     local and remote-tracking refs cannot verify remote freshness without syncing")
+
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, "Uncertainty:")
+	if reasons := formatReasonCounts(rep.UnconfirmedByReason); reasons != "" {
+		fmt.Fprintf(stdout, "  Unconfirmed: %d (%s; prior bytes retained)\n", rep.UnconfirmedCount, reasons)
+	} else {
+		fmt.Fprintf(stdout, "  Unconfirmed: %d\n", rep.UnconfirmedCount)
+	}
+
+	if len(rep.ExcludedFamilies) > 0 || len(rep.Limitations) > 0 {
+		fmt.Fprintln(stdout)
+		fmt.Fprintln(stdout, "Known Exclusions & Limitations:")
+		if excl := formatExcludedFamilies(rep.ExcludedFamilies); excl != "" {
+			fmt.Fprintf(stdout, "  Excluded:    %s\n", excl)
+		}
+		for _, lim := range rep.Limitations {
+			if desc, ok := limitationDescriptions[lim]; ok {
+				fmt.Fprintf(stdout, "  - %s: %s\n", lim, desc)
+			} else {
+				fmt.Fprintf(stdout, "  - %s\n", lim)
+			}
+		}
 	}
 	if !rep.IntegrityOK {
 		return 1
@@ -639,8 +1014,8 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
 	ref := fs.String("ref", "", "Optional explicit archive ref to inspect")
 	asJSON := fs.Bool("json", false, "Emit canonical JSON record instead of Markdown transcript")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	if done, code := parseCommandFlags(fs, reorderInspectArgs(args), "inspect", stdout, stderr); done {
+		return code
 	}
 	pos := fs.Args()
 	sub := "list"
@@ -648,19 +1023,22 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		sub = pos[0]
 	}
 
-	ctx := context.Background()
+	ctx, stop := signalContext()
+	defer stop()
 	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
 	if err != nil {
-		fmt.Fprintf(stderr, "inspect error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "inspect", err, "", "")
 	}
 
 	switch sub {
 	case "list":
+		if len(pos) > 1 {
+			fmt.Fprintf(stderr, "inspect list: unexpected argument %q\n", pos[1])
+			return 2
+		}
 		items, err := st.ListItems(ctx, *ref)
 		if err != nil {
-			fmt.Fprintf(stderr, "inspect error: %v\n", err)
-			return 1
+			return emitCLIError(stderr, "inspect", err, "", "")
 		}
 		if *asJSON {
 			if err := writeJSON(stdout, items); err != nil {
@@ -726,8 +1104,16 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 }
 
 func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "import" {
-		fmt.Fprintln(stderr, "usage: git forge snapshot import --from <dir> [--repo-dir <dir>] [--acknowledge-disclosure] [--allow-owner-change] [--json]")
+	if len(args) == 0 {
+		_ = printCommandHelp(stderr, "snapshot")
+		return 2
+	}
+	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		_ = printCommandHelp(stdout, "snapshot")
+		return 0
+	}
+	if args[0] != "import" {
+		_ = printCommandHelp(stderr, "snapshot")
 		return 2
 	}
 	fs := flag.NewFlagSet("snapshot import", flag.ContinueOnError)
@@ -737,7 +1123,10 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 	ack := fs.Bool("acknowledge-disclosure", false, "Acknowledge that creating forge-history may expose archived content on future broad pushes")
 	allowChange := fs.Bool("allow-owner-change", false, "Explicitly authorize origin owner_id or visibility changes")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	if err := fs.Parse(args[1:]); err != nil {
+	if done, code := parseCommandFlags(fs, args[1:], "snapshot", stdout, stderr); done {
+		return code
+	}
+	if rejectExtraArgs("snapshot import", fs.Args(), stderr) {
 		return 2
 	}
 	if *fromDir == "" {
@@ -747,23 +1136,26 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 
 	snap, err := archive.LoadFixtureDir(*fromDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "snapshot import error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "snapshot import", err, "", "")
 	}
 
-	ctx := context.Background()
+	ctx, stop := signalContext()
+	defer stop()
 	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
 	if err != nil {
-		fmt.Fprintf(stderr, "snapshot import error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "snapshot import", err, "", "")
+	}
+	if !*ack {
+		if existingRef, existingOID, selErr := st.SelectArchiveRef(ctx, ""); selErr == nil && existingOID == "" && existingRef == archive.ArchiveRef {
+			printDisclosureWarning(stderr, st, ctx)
+		}
 	}
 	res, err := st.Publish(ctx, snap, gitstore.PublishOptions{
 		AcknowledgeDisclosure:        *ack,
 		AllowOwnerOrVisibilityChange: *allowChange,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "snapshot import error: %v\n", err)
-		return 1
+		return emitCLIError(stderr, "snapshot import", err, "", "")
 	}
 
 	if *asJSON {
@@ -782,6 +1174,9 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "Published %s (tree %s, subtrees reused=%d, created=%d)\n",
 		res.TipOID, res.TreeOID, res.SubtreesReused, res.SubtreesCreated)
+	if res.Initialized {
+		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", archive.ArchiveRef)
+	}
 	if res.SeededFromRemote != "" {
 		fmt.Fprintf(stdout, "Continued from remote-tracking ref %s\n", res.SeededFromRemote)
 	}
