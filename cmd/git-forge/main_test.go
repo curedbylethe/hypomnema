@@ -103,7 +103,7 @@ func TestGitForgeCLIDispatchAndOfflineWorkflow(t *testing.T) {
 	}
 
 	verifyOut, err := runCmd(t, repoDir, env, "git", "forge", "verify")
-	if err != nil || !strings.Contains(verifyOut, "Integrity: PASS") || !strings.Contains(verifyOut, "Coverage / Completeness") {
+	if err != nil || !strings.Contains(verifyOut, "Integrity: PASS") || !strings.Contains(verifyOut, "Freshness & Coverage") {
 		t.Fatalf("verify failed: err=%v out=%s", err, verifyOut)
 	}
 
@@ -349,5 +349,115 @@ func TestCLIArchiveSyncFullAndGuards(t *testing.T) {
 	}
 	if code, out, _ := invoke("status", "--repo-dir", repoDir); code != 0 || !strings.Contains(out, "provider_deleted_410") {
 		t.Fatalf("status missing unconfirmed evidence: code=%d stdout=%s", code, out)
+	}
+}
+
+func TestCLIHelpFlagsDisclosureAndHints(t *testing.T) {
+	// Help subcommand and -h/--help return 0 and write to stdout.
+	for _, args := range [][]string{
+		{"help"},
+		{"help", "archive"},
+		{"help", "sync"},
+		{"help", "status"},
+		{"help", "verify"},
+		{"help", "inspect"},
+		{"help", "snapshot"},
+		{"help", "version"},
+		{"archive", "--help"},
+		{"sync", "-h"},
+		{"status", "--help"},
+		{"verify", "--help"},
+		{"inspect", "--help"},
+		{"snapshot", "--help"},
+		{"snapshot", "import", "--help"},
+	} {
+		var out, errBuf bytes.Buffer
+		code := runWithConfig(args, cliConfig{apiBaseURL: "https://api.github.com"}, &out, &errBuf)
+		if code != 0 || out.Len() == 0 || errBuf.Len() != 0 {
+			t.Errorf("help %v: code=%d stdout=%q stderr=%q", args, code, out.String(), errBuf.String())
+		}
+	}
+
+	// Unknown help topic returns exit 2.
+	var out, errBuf bytes.Buffer
+	if code := runWithConfig([]string{"help", "bogus"}, cliConfig{}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 for unknown help topic, got %d", code)
+	}
+
+	// Unexpected positional arg on archive hints --repo.
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"archive", "acme/widget"}, cliConfig{}, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "--repo acme/widget") {
+		t.Fatalf("expected exit 2 with --repo hint, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// Version formatting with build metadata.
+	origVer, origCommit, origDate := version, commit, buildDate
+	version, commit, buildDate = "v0.1.0", "abcdef1234567890", "2026-12-20"
+	out.Reset()
+	code := runWithConfig([]string{"version"}, cliConfig{}, &out, &errBuf)
+	version, commit, buildDate = origVer, origCommit, origDate
+	if code != 0 || strings.TrimSpace(out.String()) != "hypomnema git-forge v0.1.0 (format v1, commit abcdef123456, built 2026-12-20)" {
+		t.Fatalf("unexpected version output: code=%d out=%q", code, out.String())
+	}
+
+	// Disclosure warning surfaces repo push risks before failing, and inspect accepts trailing flags.
+	repoDir := t.TempDir()
+	env := isolatedEnv(t, "")
+	gitEnv := append(append([]string(nil), env...),
+		"GIT_AUTHOR_NAME=Source", "GIT_AUTHOR_EMAIL=source@example.com",
+		"GIT_COMMITTER_NAME=Source", "GIT_COMMITTER_EMAIL=source@example.com",
+	)
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "init", "-b", "main")
+	_ = os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("src\n"), 0o644)
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "add", "README.md")
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "commit", "-m", "init")
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "remote", "add", "origin", "https://github.com/acme/widget.git")
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "config", "remote.origin.mirror", "true")
+
+	out.Reset()
+	errBuf.Reset()
+	code = runWithConfig([]string{"archive", "--repo-dir", repoDir}, cliConfig{}, &out, &errBuf)
+	if code != 1 || !strings.Contains(errBuf.String(), "push-risk [mirror_remote]") || !strings.Contains(errBuf.String(), "hint:") {
+		t.Fatalf("expected push-risk disclosure and hint, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// Import baseline and verify trailing flag order on `inspect pr 42 --json` and refined status/verify sections.
+	baseFixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--acknowledge-disclosure"}, cliConfig{}, &out, &errBuf); code != 0 {
+		t.Fatalf("snapshot import failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "disclosure: created local orphan branch") {
+		t.Fatalf("expected post-init disclosure reminder, got stderr=%s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"inspect", "pr", "42", "--json", "--repo-dir", repoDir}, cliConfig{}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"issue_id": "8728581234567890123"`) {
+		t.Fatalf("inspect trailing flags failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"status", "--repo-dir", repoDir}, cliConfig{}, &out, &errBuf); code != 0 {
+		t.Fatalf("status failed: code=%d err=%s", code, errBuf.String())
+	}
+	for _, want := range []string{"Archive / Identity:", "Freshness & Coverage", "Uncertainty / Unconfirmed Records:", "Known Exclusions & Limitations:", "Hooks & Publication-Risk Diagnostics:"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status output missing section %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"verify", "--repo-dir", repoDir}, cliConfig{}, &out, &errBuf); code != 0 {
+		t.Fatalf("verify failed: code=%d err=%s", code, errBuf.String())
+	}
+	for _, want := range []string{"Integrity: PASS", "Freshness & Coverage", "Uncertainty:", "Known Exclusions & Limitations:", "metadata_only_profile"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("verify output missing section %q:\n%s", want, out.String())
+		}
 	}
 }
