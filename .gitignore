@@ -1,0 +1,4 @@
+/git-forge
+*.out
+coverage.*
+.worktrees/
