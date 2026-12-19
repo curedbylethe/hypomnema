@@ -132,6 +132,12 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	overlapSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "overlap-seconds" {
+			overlapSet = true
+		}
+	})
 	if *overlapSec < 0 {
 		fmt.Fprintln(stderr, "archive error: --overlap-seconds must be >= 0")
 		return 2
@@ -194,9 +200,10 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	}
 
 	res, err := github.CollectBaseline(ctx, client, github.RunOptions{
-		RepoSlug:        src.Slug,
-		ProducerVersion: version,
-		OverlapSeconds:  *overlapSec,
+		RepoSlug:          src.Slug,
+		ProducerVersion:   version,
+		OverlapSeconds:    *overlapSec,
+		OverlapSecondsSet: overlapSet,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "archive error: %s\n", github.RedactToken(err.Error(), tok))
@@ -244,6 +251,12 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	overlapSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "overlap-seconds" {
+			overlapSet = true
+		}
+	})
 	if *overlapSec < 0 {
 		fmt.Fprintln(stderr, "sync error: --overlap-seconds must be >= 0")
 		return 2
@@ -322,6 +335,7 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		ProducerVersion:              version,
 		Full:                         *full,
 		OverlapSeconds:               *overlapSec,
+		OverlapSecondsSet:            overlapSet,
 		AllowOwnerOrVisibilityChange: *allowOwnerChange,
 	})
 	if err != nil {
