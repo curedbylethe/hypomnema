@@ -263,8 +263,11 @@ func TestClientAuthHeadersRateLimitsAndErrors(t *testing.T) {
 			}
 			w.Header().Set("Location", "https://evil.example/foreign")
 			w.WriteHeader(http.StatusMovedPermanently)
-		case 9: // same-origin traversal redirect must be rejected
+		case 9: // same-origin percent-encoded traversal redirect must be rejected
 			w.Header().Set("Location", "/repos/acme/widget/%2e%2e/%2e%2e/user")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case 10: // relative literal .. redirect must be rejected before ResolveReference
+			w.Header().Set("Location", "/repos/acme/widget/../other/repo")
 			w.WriteHeader(http.StatusMovedPermanently)
 		case 8: // invalid JSON duplicate key rejected
 			_, _ = w.Write([]byte(`{"id":1,"id":2}`))
@@ -357,6 +360,12 @@ func TestClientAuthHeadersRateLimitsAndErrors(t *testing.T) {
 	mode.Store(9)
 	if _, _, err := newClient(recSleep).GetRepository(ctx, "acme/widget"); !errors.Is(err, ErrPaginationScope) {
 		t.Fatalf("expected ErrPaginationScope on traversal redirect, got %v", err)
+	}
+
+	// 10. Relative literal .. redirect rejected before ResolveReference collapses it.
+	mode.Store(10)
+	if _, _, err := newClient(recSleep).GetRepository(ctx, "acme/widget"); !errors.Is(err, ErrPaginationScope) {
+		t.Fatalf("expected ErrPaginationScope on relative literal .. redirect, got %v", err)
 	}
 
 	// 8. Duplicate key JSON rejected strictly.

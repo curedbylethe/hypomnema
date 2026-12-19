@@ -22,7 +22,7 @@ var (
 	ErrForbidden           = errors.New("github access denied (403)")
 	ErrSSORequired         = errors.New("github SAML SSO authorization required")
 	ErrNotFound            = errors.New("github resource not found (404)")
-	ErrGone                = errors.New("github resource deleted (410)")
+	ErrGone                = errors.New("github resource gone (410)")
 	ErrRedirect            = errors.New("github redirect response")
 	ErrUnprocessableEntity = errors.New("github unprocessable entity (422)")
 	ErrRateLimitExhausted  = errors.New("github rate-limit budget exhausted")
@@ -605,6 +605,9 @@ func (c *Client) validateRepoRedirect(loc string) (string, error) {
 	u, err := url.Parse(loc)
 	if err != nil {
 		return "", fmt.Errorf("invalid redirect location %q", loc)
+	}
+	if err := hasUnsafeURLParts(u, loc); err != nil {
+		return "", err
 	}
 	if !u.IsAbs() {
 		u = c.baseURL.ResolveReference(u)

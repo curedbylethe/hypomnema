@@ -142,7 +142,9 @@ func (s *runState) probeIssue(ctx context.Context, prev archive.Issue, path, run
 		return nil
 	}
 	if errors.Is(err, ErrGone) {
-		if s.features.HasIssues && strings.Contains(strings.ToLower(err.Error()), "deleted") {
+		apiMsg := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(err.Error(), ErrGone.Error()), ":")))
+		isConfirmedDeletion := apiMsg == "deleted" || strings.Contains(apiMsg, "was deleted")
+		if s.features.HasIssues && isConfirmedDeletion {
 			// Repo read access and enabled Issues were confirmed; record explicit deletion observation while retaining bytes.
 			s.reconciliation.Deleted410++
 			s.markUnconfirmed(path, runStartStr, s.familyLastSeen("issues"), "provider_deleted_410", "GET issue returned HTTP 410 Gone (issue deleted) with confirmed repository read access")
