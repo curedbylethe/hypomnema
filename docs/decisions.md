@@ -67,3 +67,9 @@
 - **Decision:** Query boundary verification one representable second before the target timestamp and compare exact timestamps while reading all verification pages; do the same for explicit zero-overlap syncs. When pull enumeration is excluded, scan reviews for every known PR. Per-parent comment-count refreshes require matching parent identity and a present nonnegative `comments` field before reducing the expected count.
 - **Rejected alternatives:** Querying `since=<boundary>` under the documented exclusive filter, skipping known PR reviews when pulls are excluded, and accepting `null` or incomplete point responses as zero comments.
 - **Consequences:** Equal-timestamp boundary records and zero-overlap updates are not dropped, excluded pull enumeration preserves review coverage, and malformed point responses remain fail-closed.
+
+## D-12: Reproducible stdlib-only release packaging and cross-platform env isolation
+
+- **Decision:** Package five cross-platform targets (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, `windows/amd64`) using a stdlib-only Go script (`scripts/build-release.go`) with `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, fixed epoch timestamps, normalized modes, portable gzip headers, and sorted `SHA256SUMS`. Apply case-insensitive environment key validation/allowlisting on Windows, strip `\r\n` on Git plumbing outputs, and pass forward-slash paths to `hash-object --stdin-paths`.
+- **Rejected alternatives:** External release-bundling tools (extra supply-chain dependencies beyond stdlib Go) and case-sensitive Windows env checks (risks missing lowercase `git_dir` or stripping `Path`/`Temp`/`UserProfile`).
+- **Consequences:** Repeated builds on the same toolchain and commit produce identical `SHA256SUMS`, and Windows builds handle Git plumbing and hostile env vars consistently with Unix platforms.
