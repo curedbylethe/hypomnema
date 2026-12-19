@@ -1,0 +1,131 @@
+{
+  "format_version": 1,
+  "producer": {
+    "name": "hypomnema",
+    "version": "0.1.0-dev"
+  },
+  "origin": {
+    "provider": "github",
+    "instance": "github.com",
+    "repository_id": "1234567890123456789",
+    "owner_id": "9876543210",
+    "slug": "acme/widget",
+    "aliases": [],
+    "visibility": "public"
+  },
+  "api_version": "2026-03-10",
+  "access": {
+    "class": "fixture",
+    "features": {
+      "has_issues": true,
+      "has_pull_requests": true
+    }
+  },
+  "run": {
+    "mode": "incremental",
+    "start": "2026-12-19T10:00:00Z",
+    "end": "2026-12-19T10:01:00Z",
+    "overlap_seconds": 300
+  },
+  "coverage": {
+    "issues": {
+      "mode": "since",
+      "from": "2026-12-18T09:55:00Z",
+      "checkpoint": "2026-12-19T10:00:00Z",
+      "last_full": "2026-12-18T10:00:00Z",
+      "pages": 1,
+      "seen": 0,
+      "stored": 1,
+      "recovered_gaps": 0
+    },
+    "pulls": {
+      "mode": "affected_parents",
+      "from": "2026-12-18T09:55:00Z",
+      "checkpoint": "2026-12-19T10:00:00Z",
+      "last_full": "2026-12-18T10:00:00Z",
+      "pages": 1,
+      "seen": 1,
+      "stored": 1,
+      "parents_scanned": 1,
+      "scanned_parent_numbers": [42],
+      "known_parents": 1,
+      "recovered_gaps": 0
+    },
+    "issue_comments": {
+      "mode": "since",
+      "from": "2026-12-18T09:55:00Z",
+      "checkpoint": "2026-12-19T10:00:00Z",
+      "last_full": "2026-12-18T10:00:00Z",
+      "pages": 1,
+      "seen": 1,
+      "stored": 3,
+      "recovered_gaps": 0
+    },
+    "reviews": {
+      "mode": "affected_parents",
+      "from": null,
+      "checkpoint": null,
+      "last_full": "2026-12-18T10:00:00Z",
+      "pages": 1,
+      "seen": 2,
+      "stored": 2,
+      "parents_scanned": 1,
+      "scanned_parent_numbers": [42],
+      "known_parents": 1,
+      "recovered_gaps": 0
+    },
+    "review_comments": {
+      "mode": "since",
+      "from": "2026-12-18T09:55:00Z",
+      "checkpoint": "2026-12-19T10:00:00Z",
+      "last_full": "2026-12-18T10:00:00Z",
+      "pages": 1,
+      "seen": 0,
+      "stored": 2,
+      "recovered_gaps": 0
+    },
+    "labels": {
+      "mode": "full",
+      "from": null,
+      "checkpoint": "2026-12-19T10:00:00Z",
+      "last_full": "2026-12-19T10:00:00Z",
+      "pages": 1,
+      "seen": 1,
+      "stored": 1,
+      "recovered_gaps": 0
+    },
+    "milestones": {
+      "mode": "full",
+      "from": null,
+      "checkpoint": "2026-12-19T10:00:00Z",
+      "last_full": "2026-12-19T10:00:00Z",
+      "pages": 1,
+      "seen": 1,
+      "stored": 1,
+      "recovered_gaps": 0
+    },
+    "patches": {
+      "mode": "excluded",
+      "stored": 0,
+      "recovered_gaps": 0,
+      "exclusion_reason": "metadata_only_profile"
+    }
+  },
+  "unconfirmed": [
+    {
+      "path": "issues/17/comments/201.json",
+      "since": "2026-12-19T10:00:00Z",
+      "last_seen": "2026-12-18T10:00:00Z",
+      "reason": "absent_in_full_scan",
+      "evidence": "not returned in follow-up check; retained pending confirmation"
+    }
+  ],
+  "limitations": [
+    "no_edit_backfill",
+    "no_thread_resolution",
+    "non_atomic_remote_scan"
+  ],
+  "markdown": {
+    "mode": "complete_transcript"
+  }
+}

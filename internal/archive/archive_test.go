@@ -1,0 +1,364 @@
+package archive
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func strPtr(s string) *string { return &s }
+
+func TestLoadFixturesAndDeterminism(t *testing.T) {
+	for _, dir := range []string{"testdata/v1_baseline", "testdata/v1_incremental"} {
+		t.Run(dir, func(t *testing.T) {
+			snap, err := LoadFixtureDir(dir)
+			if err != nil {
+				t.Fatalf("LoadFixtureDir(%s): %v", dir, err)
+			}
+			tree1, err := RenderTree(snap)
+			if err != nil {
+				t.Fatalf("RenderTree #1: %v", err)
+			}
+			tree2, err := RenderTree(snap)
+			if err != nil {
+				t.Fatalf("RenderTree #2: %v", err)
+			}
+			if len(tree1) != len(tree2) {
+				t.Fatalf("tree length mismatch: %d vs %d", len(tree1), len(tree2))
+			}
+			for p, b1 := range tree1 {
+				if !bytes.Equal(b1, tree2[p]) {
+					t.Fatalf("non-deterministic output at %s", p)
+				}
+			}
+			parsed, _, err := ParseAndValidateTree(tree1)
+			if err != nil {
+				t.Fatalf("ParseAndValidateTree: %v", err)
+			}
+			if parsed.Issues[0].ID != "9007199254740993123" {
+				t.Fatalf("64-bit+ issue ID corrupted: %q", parsed.Issues[0].ID)
+			}
+			if parsed.PullRequests[0].ID != "1409001234567890123" {
+				t.Fatalf("PR ID corrupted: %q", parsed.PullRequests[0].ID)
+			}
+			if parsed.PullRequests[0].Provider.IssueID != "8728581234567890123" {
+				t.Fatalf("PR provider.issue_id corrupted: %q", parsed.PullRequests[0].Provider.IssueID)
+			}
+			if parsed.PullRequests[0].Head.Repo != nil {
+				t.Fatalf("expected null head.repo to remain nil")
+			}
+			if parsed.Milestones[0].Description == nil || *parsed.Milestones[0].Description != "" {
+				t.Fatalf("expected empty milestone description to stay empty string, not nil")
+			}
+			if parsed.Milestones[0].DueOn != nil {
+				t.Fatalf("expected null due_on to stay nil")
+			}
+		})
+	}
+}
+
+func TestMarkdownCompleteTranscriptAndSanitization(t *testing.T) {
+	snap, err := LoadFixtureDir("testdata/v1_baseline")
+	if err != nil {
+		t.Fatalf("LoadFixtureDir: %v", err)
+	}
+	tree, err := RenderTree(snap)
+	if err != nil {
+		t.Fatalf("RenderTree: %v", err)
+	}
+
+	issueMD := string(tree["issues/17/README.md"])
+	for _, want := range []string{
+		"#### Hijack Attempt",
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		"[image omitted: tracker",
+		"click (unsafe link stripped)",
+		"Reproduced on macOS arm64.",
+		"_null (deleted or unavailable user)_",
+		"```\n\n## Conversation Transcript",
+	} {
+		if !strings.Contains(issueMD, want) {
+			t.Errorf("issues/17/README.md missing %q\n--- got ---\n%s", want, issueMD)
+		}
+	}
+	for _, forbid := range []string{
+		"<script>",
+		"![tracker]",
+		"javascript:",
+		"\u202e",
+	} {
+		if strings.Contains(issueMD, forbid) {
+			t.Errorf("issues/17/README.md contains unsafe token %q", forbid)
+		}
+	}
+
+	prMD := string(tree["pulls/42/README.md"])
+	for _, want := range []string{
+		"Pull Request ID: `1409001234567890123` | Issue ID: `8728581234567890123`",
+		"_null (unavailable or deleted fork)_",
+		"Review `303` [DISMISSED]",
+		"Review `304` [CHANGES_REQUESTED]",
+		"Thanks for taking a look!",
+		"Use sync.Once here.",
+		"Done in the latest push.",
+		"Reply to: [`404`](review-comments/404.json)",
+		"Line: _null_ | Original line: `42`",
+	} {
+		if !strings.Contains(prMD, want) {
+			t.Errorf("pulls/42/README.md missing %q\n--- got ---\n%s", want, prMD)
+		}
+	}
+
+	// Extra sanitizer edge cases: reference images, ref defs, obfuscated scheme, bidi, backticks in diff hunk.
+	body := "![alt][ref]\n[ref]: https://evil.example/a.png\n[x](ja\tva\nscript:alert(1))\n~~~py\nprint(1)"
+	san := SanitizeMarkdownBody(body)
+	if strings.Contains(san, "![alt][ref]") || strings.Contains(san, "script:alert") || !strings.HasSuffix(san, "\n~~~") {
+		t.Fatalf("unexpected sanitized output: %q", san)
+	}
+	hunk := RenderDiffHunk("```danger\n+line")
+	if !strings.HasPrefix(hunk, "````diff\n") || !strings.HasSuffix(hunk, "\n````") {
+		t.Fatalf("diff hunk fence did not expand past backticks: %q", hunk)
+	}
+}
+
+func TestStrictJSONCodecAndAdditiveFields(t *testing.T) {
+	// Duplicate key at top level and nested level.
+	dupTop := []byte(`{"a":1,"a":2}`)
+	if _, err := DecodeRawTopLevel(dupTop); !errors.Is(err, ErrDuplicateKey) {
+		t.Fatalf("expected ErrDuplicateKey top-level, got %v", err)
+	}
+	dupNested := []byte(`{"outer":{"x":1,"x":2}}`)
+	if _, err := DecodeRawTopLevel(dupNested); !errors.Is(err, ErrDuplicateKey) {
+		t.Fatalf("expected ErrDuplicateKey nested, got %v", err)
+	}
+	// Invalid UTF-8.
+	badUTF8 := []byte{'"', 0xff, '"'}
+	if _, err := DecodeRawTopLevel(badUTF8); !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("expected ErrInvalidUTF8, got %v", err)
+	}
+	// Trailing garbage.
+	if _, err := DecodeRawTopLevel([]byte(`{"a":1} {}`)); !errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("expected ErrInvalidJSON on trailing token, got %v", err)
+	}
+	// Numeric native ID rejected by strict decoding into string field.
+	var lbl Label
+	if _, err := DecodeStrict([]byte(`{"format_version":1,"kind":"label","id":123,"name":"x","description":null,"color":"ffffff","default":false,"archived":false}`), &lbl); err == nil {
+		t.Fatalf("expected error decoding numeric native id")
+	}
+
+	// Additive unknown field preserved on round-trip and fails closed if dropped.
+	snap, err := LoadFixtureDir("testdata/v1_baseline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.Labels[0].Extra = map[string]json.RawMessage{
+		"x_future_flag": json.RawMessage(`true`),
+	}
+	treeWithExtra, err := RenderTree(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, details, err := ParseAndValidateTree(treeWithExtra)
+	if err != nil {
+		t.Fatalf("ParseAndValidateTree with additive field: %v", err)
+	}
+	if !details.HasAdditiveFields || len(details.AdditiveFiles) != 1 || details.AdditiveFiles[0] != "labels/311.json" {
+		t.Fatalf("unexpected additive details: %+v", details)
+	}
+	if string(parsed.Labels[0].Extra["x_future_flag"]) != "true" {
+		t.Fatalf("additive field lost on parse")
+	}
+
+	// Dropping the unknown field fails CheckTreeAdditivePreservation.
+	snap.Labels[0].Extra = nil
+	treeDropped, err := RenderTree(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckTreeAdditivePreservation(treeWithExtra, treeDropped); !errors.Is(err, ErrAdditiveFieldLoss) {
+		t.Fatalf("expected ErrAdditiveFieldLoss, got %v", err)
+	}
+}
+
+func TestValidationRejectsInvalidSnapshots(t *testing.T) {
+	mustLoad := func(t *testing.T) *Snapshot {
+		t.Helper()
+		s, err := LoadFixtureDir("testdata/v1_baseline")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	cases := []struct {
+		name    string
+		mutate  func(*Snapshot)
+		wantErr error
+	}{
+		{
+			name:    "unsupported version",
+			mutate:  func(s *Snapshot) { s.Manifest.FormatVersion = 2 },
+			wantErr: ErrUnsupportedVersion,
+		},
+		{
+			name:    "global complete field rejected",
+			mutate:  func(s *Snapshot) { s.Manifest.Extra = map[string]json.RawMessage{"complete": json.RawMessage("true")} },
+			wantErr: ErrValidation,
+		},
+		{
+			name:    "pending review rejected",
+			mutate:  func(s *Snapshot) { s.Reviews[0].State = "PENDING" },
+			wantErr: ErrValidation,
+		},
+		{
+			name: "checkpoint after run.start",
+			mutate: func(s *Snapshot) {
+				cov := s.Manifest.Coverage["issue_comments"]
+				cov.Checkpoint = strPtr("2026-12-18T10:00:01Z")
+				s.Manifest.Coverage["issue_comments"] = cov
+			},
+			wantErr: ErrValidation,
+		},
+		{
+			name: "stored count mismatch",
+			mutate: func(s *Snapshot) {
+				cov := s.Manifest.Coverage["labels"]
+				cov.Stored = 99
+				s.Manifest.Coverage["labels"] = cov
+			},
+			wantErr: ErrValidation,
+		},
+		{
+			name:    "issue and PR number collision",
+			mutate:  func(s *Snapshot) { s.Issues[0].Number = 42 },
+			wantErr: ErrValidation,
+		},
+		{
+			name:    "PR provider.issue_id collides with issue ID",
+			mutate:  func(s *Snapshot) { s.PullRequests[0].Provider.IssueID = s.Issues[0].ID },
+			wantErr: ErrValidation,
+		},
+		{
+			name:    "broken label_id link",
+			mutate:  func(s *Snapshot) { s.Issues[0].LabelIDs = []string{"999"} },
+			wantErr: ErrValidation,
+		},
+		{
+			name:    "broken review_id link",
+			mutate:  func(s *Snapshot) { s.ReviewComments[0].ReviewID = strPtr("999") },
+			wantErr: ErrValidation,
+		},
+		{
+			name: "inline reply cycle",
+			mutate: func(s *Snapshot) {
+				s.ReviewComments[0].InReplyToID = strPtr("405")
+				s.ReviewComments[1].InReplyToID = strPtr("404")
+			},
+			wantErr: ErrValidation,
+		},
+		{
+			name: "broken unconfirmed path",
+			mutate: func(s *Snapshot) {
+				s.Manifest.Unconfirmed = []UnconfirmedRecord{{
+					Path: "issues/99/record.json", Since: "2026-12-18T10:00:00Z", LastSeen: "2026-12-18T10:00:00Z",
+					Reason: "absent_in_full_scan", Evidence: "missing",
+				}}
+			},
+			wantErr: ErrValidation,
+		},
+		{
+			name: "patch sha256 mismatch",
+			mutate: func(s *Snapshot) {
+				patch := []byte("diff --git a/x b/x\n")
+				sum := sha256.Sum256([]byte("other"))
+				s.PullRequests[0].Provider.Patch = &PatchArtifact{
+					Path: "pulls/42/change.patch", MediaType: "application/vnd.github.patch",
+					BaseSHA: "b", HeadSHA: "c", ObservedAt: "2026-12-18T10:00:00Z",
+					ByteLength: int64(len(patch)), SHA256: hex.EncodeToString(sum[:]), State: "current",
+				}
+				s.Patches = map[int64][]byte{42: patch}
+				cov := s.Manifest.Coverage["patches"]
+				cov.Mode = "full"
+				cov.LastFull = strPtr("2026-12-18T10:00:00Z")
+				cov.ExclusionReason = nil
+				cov.Stored = 1
+				s.Manifest.Coverage["patches"] = cov
+			},
+			wantErr: ErrValidation,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mustLoad(t)
+			tc.mutate(s)
+			err := s.Validate()
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestDisabledIssuesWithPullRequestsAndValidPatch(t *testing.T) {
+	s, err := LoadFixtureDir("testdata/v1_baseline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Manifest.Access.Features.HasIssues = false
+	patch := []byte("From abc Mon Sep 17 00:00:00 2001\nSubject: test\n")
+	sum := sha256.Sum256(patch)
+	s.PullRequests[0].Provider.Patch = &PatchArtifact{
+		Path: "pulls/42/change.patch", MediaType: "application/vnd.github.patch",
+		BaseSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", HeadSHA: "cccccccccccccccccccccccccccccccccccccccc",
+		ObservedAt: "2026-12-18T10:00:00Z", ByteLength: int64(len(patch)),
+		SHA256: hex.EncodeToString(sum[:]), State: "current",
+	}
+	s.Patches = map[int64][]byte{42: patch}
+	cov := s.Manifest.Coverage["patches"]
+	cov.Mode = "full"
+	cov.LastFull = strPtr("2026-12-18T10:00:00Z")
+	cov.ExclusionReason = nil
+	cov.Stored = 1
+	s.Manifest.Coverage["patches"] = cov
+
+	tree, err := RenderTree(s)
+	if err != nil {
+		t.Fatalf("RenderTree: %v", err)
+	}
+	if _, _, err := ParseAndValidateTree(tree); err != nil {
+		t.Fatalf("ParseAndValidateTree: %v", err)
+	}
+
+	// Tampered README and tampered schema must fail verification.
+	badReadme := cloneBytesMap(tree)
+	badReadme["issues/17/README.md"] = append(badReadme["issues/17/README.md"], []byte("tampered\n")...)
+	if _, _, err := ParseAndValidateTree(badReadme); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected error on tampered README, got %v", err)
+	}
+	badSchema := cloneBytesMap(tree)
+	badSchema[SchemaRecordPath] = []byte("{}")
+	if _, _, err := ParseAndValidateTree(badSchema); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected error on tampered schema, got %v", err)
+	}
+}
+
+func TestPathValidation(t *testing.T) {
+	for _, bad := range []string{"", "/abs", "../escape", "issues/017/record.json", "issues/17\\record.json", "issues/17/extra.json", "unknown.txt"} {
+		if _, err := ClassifyPath(bad); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ClassifyPath(%q) expected ErrInvalidPath, got %v", bad, err)
+		}
+	}
+}
+
+func cloneBytesMap(in map[string][]byte) map[string][]byte {
+	out := make(map[string][]byte, len(in))
+	for k, v := range in {
+		out[k] = append([]byte(nil), v...)
+	}
+	return out
+}

@@ -1,0 +1,12 @@
+{
+  "format_version": 1,
+  "kind": "label",
+  "id": "311",
+  "node_id": "LA_kwDOA1",
+  "url": "https://api.github.com/repos/acme/widget/labels/defect",
+  "name": "defect",
+  "description": "Something is broken",
+  "color": "d73a4a",
+  "default": true,
+  "archived": false
+}

@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "kind": "milestone",
+  "id": "51",
+  "node_id": "MI_kwDOA1",
+  "url": "https://api.github.com/repos/acme/widget/milestones/1",
+  "number": 1,
+  "title": "v1.0",
+  "description": "",
+  "state": "open",
+  "author": {
+    "id": "1001",
+    "login": "alice",
+    "type": "User"
+  },
+  "created_at": "2026-12-01T00:00:00Z",
+  "updated_at": "2026-12-10T00:00:00Z",
+  "due_on": null,
+  "closed_at": null
+}
