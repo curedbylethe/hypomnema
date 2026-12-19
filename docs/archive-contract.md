@@ -97,7 +97,7 @@ All archived prose is treated as untrusted input:
 - Strips NUL, C0 controls (preserving `\n` and `\t` in bodies), C1 controls (`U+007F`–`U+009F`), and Unicode bidi overrides/isolates (`U+202A`–`U+202E`, `U+2066`–`U+2069`, `U+061C`, `U+200E`, `U+200F`).
 - Escapes `<` and `>` outside fenced code blocks (neutralizing raw HTML, scripts, comments, and autolinks).
 - Uses a bracket-balanced scanner to replace inline images (`![alt](url)`) and reference images (`![alt][ref]`) with inert omitted markers, including images nested inside links or with nested brackets in alt text.
-- Neutralizes reference-style link/image definitions (`[ref]: ...`) and ATX/Setext headings inside top-level, blockquote, and list containers.
+- Neutralizes reference-style link/image definitions (`[ref]: ...`) and ATX/Setext headings inside top-level, blockquote, and list containers, expanding leading indentation tabs per CommonMark tab stops before matching.
 - Strips dangerous link schemes (`javascript:`, `vbscript:`, `data:`, `file:`) after decoding HTML character references and backslash escapes, ignoring embedded whitespace/control characters, including links wrapped across lines.
 - Auto-closes unclosed fenced code blocks at EOF and expands diff-hunk backtick fences past any embedded backtick run.
 - Verification checks all generated Markdown files byte-for-byte.

@@ -217,15 +217,35 @@ func scanImagesAndLinks(line string) string {
 	return out.String()
 }
 
+// expandLeadingTabs expands leading tabs to spaces at column col per CommonMark §2.2.
+func expandLeadingTabs(s string, col int) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		if s[i] == ' ' {
+			b.WriteByte(' ')
+			col++
+		} else {
+			spaces := 4 - (col % 4)
+			b.WriteString(strings.Repeat(" ", spaces))
+			col += spaces
+		}
+		i++
+	}
+	if i == 0 {
+		return s
+	}
+	b.WriteString(s[i:])
+	return b.String()
+}
+
 func splitContainerPrefixes(line string) (prefix, rest string) {
 	rest = line
 	col := 0
 	for {
-		// Expand leading tabs relative to current column mod 4 per CommonMark §2.2.
-		if strings.HasPrefix(rest, "\t") {
-			spaces := 4 - (col % 4)
-			rest = strings.Repeat(" ", spaces) + rest[1:]
-		}
+		// Expand leading tabs relative to current column mod 4 per CommonMark §2.2,
+		// including whitespace after container prefixes.
+		rest = expandLeadingTabs(rest, col)
 		trimmed := strings.TrimLeft(rest, " ")
 		if len(rest)-len(trimmed) <= 3 && strings.HasPrefix(trimmed, ">") {
 			lead := len(rest) - len(trimmed)
