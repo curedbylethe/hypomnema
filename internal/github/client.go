@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,6 +117,7 @@ type ClientOptions struct {
 	PerPage                  int
 	CapProbeThreshold        int
 	IntraRunOverlap          time.Duration
+	MaxResponseBodyLen       int64
 }
 
 // ResponseMeta captures validated response headers for a successful API call.
@@ -145,6 +147,7 @@ type Client struct {
 	perPage                  int
 	capProbeThreshold        int
 	intraRunOverlap          time.Duration
+	maxResponseBodyLen       int64
 
 	mu    sync.Mutex
 	stats RequestStats
@@ -223,6 +226,10 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	if overlap <= 0 {
 		overlap = defaultIntraRunOverlap
 	}
+	maxBodyLen := opts.MaxResponseBodyLen
+	if maxBodyLen <= 0 {
+		maxBodyLen = defaultMaxResponseBodyLen
+	}
 
 	return &Client{
 		baseURL:                  u,
@@ -241,6 +248,7 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		perPage:                  perPage,
 		capProbeThreshold:        capThresh,
 		intraRunOverlap:          overlap,
+		maxResponseBodyLen:       maxBodyLen,
 		stats: RequestStats{
 			ByFamily: make(map[string]int),
 		},
@@ -421,14 +429,14 @@ func (c *Client) getJSON(ctx context.Context, family, rawURL string) ([]byte, Re
 			return nil, meta, &RedirectError{StatusCode: resp.StatusCode, Location: RedactToken(loc, c.token)}
 		}
 
-		body, readErr := readBoundedBody(resp.Body, defaultMaxResponseBodyLen)
+		body, readErr := readBoundedBody(resp.Body, c.maxResponseBodyLen)
 		_ = resp.Body.Close()
 		if readErr != nil {
 			if ctx.Err() != nil {
 				return nil, meta, ctx.Err()
 			}
 			if errors.Is(readErr, errResponseTooLarge) {
-				return nil, meta, fmt.Errorf("read %s response failed: %v", family, readErr)
+				return nil, meta, fmt.Errorf("read %s response failed: %w", family, readErr)
 			}
 			if retryAttempts >= c.maxRetries {
 				return nil, meta, fmt.Errorf("read %s response failed: %s", family, RedactToken(readErr.Error(), c.token))
@@ -643,7 +651,7 @@ func (c *Client) GetRepository(ctx context.Context, slug string) (RepoDTO, Respo
 			return RepoDTO{}, meta, err
 		}
 		var repo RepoDTO
-		if err := archive.DecodeJSONStrict(body, &repo); err != nil {
+		if err := decodeValidatedJSON(body, &repo); err != nil {
 			return RepoDTO{}, meta, fmt.Errorf("decode repository metadata: %w", err)
 		}
 		return repo, meta, nil
@@ -651,12 +659,25 @@ func (c *Client) GetRepository(ctx context.Context, slug string) (RepoDTO, Respo
 	return RepoDTO{}, ResponseMeta{}, fmt.Errorf("%w: too many repository redirects", ErrRedirect)
 }
 
+// decodeValidatedJSON decodes bytes already verified by archive.ValidateJSONStrict in Client.getJSON.
+func decodeValidatedJSON(raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("%w: %v", archive.ErrInvalidJSON, err)
+	}
+	if tok, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("%w: trailing token %v", archive.ErrInvalidJSON, tok)
+	}
+	return nil
+}
+
 func (c *Client) getSingleDTO(ctx context.Context, family, rawURL string, dst any) (ResponseMeta, error) {
 	body, meta, err := c.getJSON(ctx, family, rawURL)
 	if err != nil {
 		return meta, err
 	}
-	if err := archive.DecodeJSONStrict(body, dst); err != nil {
+	if err := decodeValidatedJSON(body, dst); err != nil {
 		return meta, fmt.Errorf("decode %s: %w", family, err)
 	}
 	return meta, nil

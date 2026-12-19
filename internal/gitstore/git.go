@@ -90,15 +90,15 @@ func Open(ctx context.Context, repoDir string, opts OpenOptions) (*Store, error)
 	if err != nil {
 		return nil, fmt.Errorf("discover git repository at %s: %w", absRepo, err)
 	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	if len(lines) != 3 {
 		return nil, fmt.Errorf("unexpected rev-parse output (%d lines)", len(lines))
 	}
 	return &Store{
 		RepoDir:    absRepo,
-		GitDir:     lines[0],
-		CommonDir:  lines[1],
-		IsBare:     lines[2] == "true",
+		GitDir:     strings.TrimRight(lines[0], "\r"),
+		CommonDir:  strings.TrimRight(lines[1], "\r"),
+		IsBare:     strings.TrimRight(lines[2], "\r") == "true",
 		GitBin:     gitBin,
 		BaseEnv:    baseEnv,
 		GitVersion: verStr,
@@ -328,9 +328,12 @@ func (s *Store) HashObjectsBatch(ctx context.Context, paths []string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	if len(lines) != len(paths) {
 		return nil, fmt.Errorf("hash-object returned %d OIDs for %d paths", len(lines), len(paths))
+	}
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], "\r")
 	}
 	return lines, nil
 }
@@ -377,7 +380,7 @@ func (s *Store) BuildTreeIncremental(ctx context.Context, parentTreeish string, 
 		if err := os.WriteFile(stageFile, files[rel], 0o600); err != nil {
 			return stats, err
 		}
-		stagePaths[i] = stageFile
+		stagePaths[i] = filepath.ToSlash(stageFile)
 	}
 
 	// Compute blob OIDs in a single batched hash-object call.

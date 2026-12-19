@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -46,12 +47,30 @@ var allowedParentEnvVars = map[string]bool{
 	"TERM":       true,
 	"TZ":         true,
 	"SYSTEMROOT": true,
+	"USERPROFILE": true,
+	"HOMEDRIVE":   true,
+	"HOMEPATH":    true,
+	"TEMP":        true,
+	"TMP":         true,
+	"COMSPEC":     true,
+	"WINDIR":      true,
+}
+
+func normalizeEnvKey(key, goos string) string {
+	if goos == "windows" {
+		return strings.ToUpper(key)
+	}
+	return key
 }
 
 // ValidateInheritedEnv rejects hostile Git redirection/config environment overrides.
 // GIT_EXEC_PATH is permitted only when it matches the clean installed git's own --exec-path
 // (which Git sets when dispatching `git forge`).
 func ValidateInheritedEnv(ctx context.Context, env []string, gitBin string) error {
+	return validateInheritedEnvForOS(ctx, env, gitBin, runtime.GOOS)
+}
+
+func validateInheritedEnvForOS(ctx context.Context, env []string, gitBin, goos string) error {
 	var inheritedExecPath string
 	hasExecPath := false
 
@@ -60,10 +79,11 @@ func ValidateInheritedEnv(ctx context.Context, env []string, gitBin string) erro
 		if !ok {
 			continue
 		}
-		if forbiddenGitEnvVars[key] {
+		normKey := normalizeEnvKey(key, goos)
+		if forbiddenGitEnvVars[normKey] {
 			return fmt.Errorf("%w: %s is set", ErrHostileEnvironment, key)
 		}
-		if key == "GIT_EXEC_PATH" {
+		if normKey == "GIT_EXEC_PATH" {
 			if hasExecPath {
 				return fmt.Errorf("%w: duplicate GIT_EXEC_PATH entries", ErrHostileEnvironment)
 			}
@@ -73,7 +93,7 @@ func ValidateInheritedEnv(ctx context.Context, env []string, gitBin string) erro
 	}
 
 	if hasExecPath {
-		cleanEnv := AllowlistedEnv(env)
+		cleanEnv := allowlistedEnvForOS(env, goos)
 		cmd := exec.CommandContext(ctx, gitBin, "--exec-path")
 		cmd.Env = cleanEnv
 		var out bytes.Buffer
@@ -91,13 +111,17 @@ func ValidateInheritedEnv(ctx context.Context, env []string, gitBin string) erro
 
 // AllowlistedEnv constructs a minimal child environment stripping all GIT_*, token, and unrelated variables.
 func AllowlistedEnv(parentEnv []string) []string {
+	return allowlistedEnvForOS(parentEnv, runtime.GOOS)
+}
+
+func allowlistedEnvForOS(parentEnv []string, goos string) []string {
 	out := make([]string, 0, len(allowedParentEnvVars))
 	for _, entry := range parentEnv {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
 		}
-		if allowedParentEnvVars[key] {
+		if allowedParentEnvVars[normalizeEnvKey(key, goos)] {
 			out = append(out, entry)
 		}
 	}
