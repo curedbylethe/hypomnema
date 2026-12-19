@@ -1321,7 +1321,7 @@ func (s *runState) buildSnapshot() (*archive.Snapshot, error) {
 		limitations = append(limitations, "partial_review_coverage_since_last_full")
 	}
 	carryDiscrepancy := false
-	if !s.fullMode && s.prevSnap != nil {
+	if (!s.fullMode || s.excluded["issue_comments"]) && s.prevSnap != nil {
 		for _, l := range s.prevSnap.Manifest.Limitations {
 			if l == "provider_comment_count_discrepancy" {
 				carryDiscrepancy = true
@@ -1678,8 +1678,8 @@ func (s *runState) refreshParentCommentCount(ctx context.Context, num int64, isI
 }
 
 type timelineEventDTO struct {
-	Event string     `json:"event"`
-	ID    FlexibleID `json:"id"`
+	Event string      `json:"event"`
+	ID    *FlexibleID `json:"id"`
 }
 
 func (s *runState) corroborateCommentDeficitViaTimeline(ctx context.Context, num int64, isIssue bool) (int, error) {
@@ -1699,12 +1699,15 @@ func (s *runState) corroborateCommentDeficitViaTimeline(ctx context.Context, num
 		if ev.Event != "commented" {
 			continue
 		}
+		if ev.ID == nil {
+			return res.Pages, fmt.Errorf("timeline commented event missing id")
+		}
 		id := ev.ID.String()
 		if err := archive.ValidateNativeID(id); err != nil {
 			return res.Pages, fmt.Errorf("timeline commented event missing valid id: %w", err)
 		}
 		c, ok := s.issueComments[id]
-		if !ok || c.Parent.Number != num {
+		if !ok || c.Parent.Kind != parentKind || c.Parent.Number != num {
 			return res.Pages, fmt.Errorf("timeline exposes missing comment id %s for parent #%d", id, num)
 		}
 		if s.fullMode {
