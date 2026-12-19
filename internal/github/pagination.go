@@ -85,18 +85,8 @@ func ValidateScopedURL(rawURL, baseURL, repoID, canonicalSlug string, aliases []
 	if !strings.EqualFold(target.Scheme, base.Scheme) || !strings.EqualFold(target.Host, base.Host) {
 		return fmt.Errorf("%w: link %q escaped origin %s://%s", ErrPaginationScope, rawURL, base.Scheme, base.Host)
 	}
-	if target.User != nil {
-		return fmt.Errorf("%w: link %q contains unexpected userinfo", ErrPaginationScope, rawURL)
-	}
-	if target.Fragment != "" {
-		return fmt.Errorf("%w: link %q contains unexpected fragment", ErrPaginationScope, rawURL)
-	}
-	// Reject path traversal segments before checking prefix.
-	rawPath := target.EscapedPath()
-	for _, seg := range strings.Split(rawPath, "/") {
-		if seg == ".." || seg == "." {
-			return fmt.Errorf("%w: link %q contains traversal segment", ErrPaginationScope, rawURL)
-		}
+	if err := hasUnsafeURLParts(target, rawURL); err != nil {
+		return err
 	}
 	trimmed := strings.TrimPrefix(target.Path, "/")
 	if repoID != "" {
@@ -185,7 +175,7 @@ type StreamOptions[T any] struct {
 	ItemID          func(T) string
 	ItemUpdatedAt   func(T) (time.Time, error)
 	ItemDigest      func(T) (string, error)
-	ResolveConflict func(ctx context.Context, id string) (T, bool, error)
+	ResolveConflict func(ctx context.Context, item T) (T, bool, error)
 }
 
 // StreamResult holds deduplicated records and coverage counters from an updated-ascending stream.
@@ -262,7 +252,7 @@ func paginateUpdatedStream[T any](ctx context.Context, c *Client, opts StreamOpt
 
 		// Same or older timestamp with conflicting payload: attempt point resolution or fail closed.
 		if opts.ResolveConflict != nil {
-			resolved, ok, rErr := opts.ResolveConflict(ctx, id)
+			resolved, ok, rErr := opts.ResolveConflict(ctx, item)
 			if rErr != nil {
 				return false, time.Time{}, fmt.Errorf("%w: conflict lookup for %s %s failed: %v", ErrConflictingRecord, opts.Family, id, rErr)
 			}
@@ -378,6 +368,9 @@ func paginateUpdatedStream[T any](ctx context.Context, c *Client, opts StreamOpt
 		}
 
 		if !hasMax || !hasWindowMax {
+			if windowHit422 {
+				return StreamResult[T]{}, fmt.Errorf("%w: %s hit HTTP 422 after empty page", ErrPaginationTruncated, opts.Family)
+			}
 			break
 		}
 
@@ -400,20 +393,6 @@ func paginateUpdatedStream[T any](ctx context.Context, c *Client, opts StreamOpt
 		// Guard against equal-timestamp saturation: never advance +1s to escape a tie.
 		if windowCount > 1 && (windowNewIDs == 0 || (hasPrevCapped && !maxUpdated.After(prevCappedMax))) {
 			return StreamResult[T]{}, fmt.Errorf("%w: %s window %d stuck at %s (new=%d)", ErrSaturatedTimestamp, opts.Family, windowCount, maxUpdated.Format(time.RFC3339), windowNewIDs)
-		}
-		if windowHit422 && windowNewIDs == 0 && opts.ProbeDescending != nil {
-			probe, pErr := opts.ProbeDescending(ctx)
-			if pErr != nil {
-				return StreamResult[T]{}, pErr
-			}
-			truncated, err := probeShowsUnseen(probe, seenByID, maxUpdated, hasMax, opts)
-			if err != nil {
-				return StreamResult[T]{}, err
-			}
-			if !truncated {
-				break
-			}
-			return StreamResult[T]{}, fmt.Errorf("%w: %s hit 422 with zero new records at %s", ErrSaturatedTimestamp, opts.Family, maxUpdated.Format(time.RFC3339))
 		}
 
 		prevCappedMax = maxUpdated
@@ -461,6 +440,24 @@ func probeShowsUnseen[T any](probe []T, seenByID map[string]T, maxUpdated time.T
 		return true, nil
 	}
 	return false, nil
+}
+
+func hasUnsafeURLParts(u *url.URL, rawURL string) error {
+	if u.User != nil {
+		return fmt.Errorf("%w: URL %q contains unexpected userinfo", ErrPaginationScope, rawURL)
+	}
+	if u.Fragment != "" {
+		return fmt.Errorf("%w: URL %q contains unexpected fragment", ErrPaginationScope, rawURL)
+	}
+	// Check both raw escaped and decoded path segments to block %2e%2e traversal.
+	for _, candidate := range []string{u.EscapedPath(), u.Path} {
+		for _, seg := range strings.Split(candidate, "/") {
+			if seg == ".." || seg == "." {
+				return fmt.Errorf("%w: URL %q contains traversal segment", ErrPaginationScope, rawURL)
+			}
+		}
+	}
+	return nil
 }
 
 func canonicalDigest(v any) (string, error) {

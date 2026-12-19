@@ -199,7 +199,7 @@ func (s *Store) RemoteURL(ctx context.Context, remote string) (string, error) {
 	if strings.TrimSpace(remote) == "" {
 		return "", fmt.Errorf("remote name is empty")
 	}
-	out, err := s.run(ctx, nil, nil, "remote", "get-url", "--all", remote)
+	out, err := s.run(ctx, nil, nil, "remote", "get-url", "--all", "--", remote)
 	if err != nil {
 		return "", fmt.Errorf("lookup fetch URL for remote %q: %w", remote, err)
 	}

@@ -142,9 +142,15 @@ func (s *runState) probeIssue(ctx context.Context, prev archive.Issue, path, run
 		return nil
 	}
 	if errors.Is(err, ErrGone) {
-		// Repo read access was confirmed in preflight; record explicit deletion observation while retaining bytes.
-		s.reconciliation.Deleted410++
-		s.markUnconfirmed(path, runStartStr, s.familyLastSeen("issues"), "provider_deleted_410", "GET issue returned HTTP 410 Gone with confirmed repository read access")
+		if s.features.HasIssues && strings.Contains(strings.ToLower(err.Error()), "deleted") {
+			// Repo read access and enabled Issues were confirmed; record explicit deletion observation while retaining bytes.
+			s.reconciliation.Deleted410++
+			s.markUnconfirmed(path, runStartStr, s.familyLastSeen("issues"), "provider_deleted_410", "GET issue returned HTTP 410 Gone (issue deleted) with confirmed repository read access")
+			return nil
+		}
+		// Generic 410 or 410 when Issues are disabled must not be mislabeled as deletion (preserves ErrFeatureDisabled).
+		s.reconciliation.Unavailable404++
+		s.markUnconfirmed(path, runStartStr, s.familyLastSeen("issues"), "probe_unavailable", fmt.Sprintf("GET issue returned non-deletion HTTP 410 (has_issues=%t)", s.features.HasIssues))
 		return nil
 	}
 	if errors.Is(err, ErrNotFound) {
