@@ -32,79 +32,76 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 	}
 
 	remotesOut, err := s.run(ctx, nil, nil, "remote")
-	if err != nil {
-		return risks
-	}
-	trimmed := strings.TrimSpace(string(remotesOut))
-	if trimmed == "" {
-		return risks
-	}
-	for _, remote := range strings.Split(trimmed, "\n") {
-		remote = strings.TrimSpace(remote)
-		if remote == "" {
-			continue
-		}
-		if mirrorOut, err := s.run(ctx, nil, nil, "config", "--type=bool", "--get", "remote."+remote+".mirror"); err == nil {
-			if strings.EqualFold(strings.TrimSpace(string(mirrorOut)), "true") {
-				risks = append(risks, PushRisk{
-					Remote:  remote,
-					Kind:    "mirror_remote",
-					Message: fmt.Sprintf("remote %q has mirror=true and will push %s automatically on git push", remote, "refs/heads/forge-history"),
-				})
-			}
-		}
-		if pushSpecsOut, err := s.run(ctx, nil, nil, "config", "--get-all", "remote."+remote+".push"); err == nil {
-			for _, spec := range strings.Split(strings.TrimSpace(string(pushSpecsOut)), "\n") {
-				spec = strings.TrimSpace(spec)
-				if spec == "" || strings.HasPrefix(spec, "^") {
+	if err == nil {
+		if trimmed := strings.TrimSpace(string(remotesOut)); trimmed != "" {
+			for _, remote := range strings.Split(trimmed, "\n") {
+				remote = strings.TrimSpace(remote)
+				if remote == "" {
 					continue
 				}
-				if strings.Contains(spec, "*") || spec == ":" || strings.HasPrefix(spec, "+:") {
+				if mirrorOut, err := s.run(ctx, nil, nil, "config", "--type=bool", "--get", "remote."+remote+".mirror"); err == nil {
+					if strings.EqualFold(strings.TrimSpace(string(mirrorOut)), "true") {
+						risks = append(risks, PushRisk{
+							Remote:  remote,
+							Kind:    "mirror_remote",
+							Message: fmt.Sprintf("remote %q has mirror=true and will push %s automatically on git push", remote, "refs/heads/forge-history"),
+						})
+					}
+				}
+				if pushSpecsOut, err := s.run(ctx, nil, nil, "config", "--get-all", "remote."+remote+".push"); err == nil {
+					for _, spec := range strings.Split(strings.TrimSpace(string(pushSpecsOut)), "\n") {
+						spec = strings.TrimSpace(spec)
+						if spec == "" || strings.HasPrefix(spec, "^") {
+							continue
+						}
+						if strings.Contains(spec, "*") || spec == ":" || strings.HasPrefix(spec, "+:") {
+							risks = append(risks, PushRisk{
+								Remote:  remote,
+								Kind:    "wildcard_push_refspec",
+								Message: fmt.Sprintf("remote %q has broad push refspec %q that may include forge-history", remote, spec),
+							})
+						} else if refspecTargetsArchive(spec) {
+							risks = append(risks, PushRisk{
+								Remote:  remote,
+								Kind:    "explicit_archive_push_refspec",
+								Message: fmt.Sprintf("remote %q has explicit push refspec %q targeting forge-history", remote, spec),
+							})
+						}
+					}
+				}
+
+				rawFetchURLs := getRawRemoteURLs(ctx, s, remote)
+				fetchURLs := getRemoteURLs(ctx, s, remote, false)
+				pushURLs := getRemoteURLs(ctx, s, remote, true)
+				if len(pushURLs) > 1 {
+					redacted := redactURLList(pushURLs)
 					risks = append(risks, PushRisk{
 						Remote:  remote,
-						Kind:    "wildcard_push_refspec",
-						Message: fmt.Sprintf("remote %q has broad push refspec %q that may include forge-history", remote, spec),
+						Kind:    "multiple_push_urls",
+						Message: fmt.Sprintf("remote %q resolves to %d push destinations: %s", remote, len(pushURLs), strings.Join(redacted, ", ")),
 					})
-				} else if refspecTargetsArchive(spec) {
+				} else if len(pushURLs) == 1 && ((len(fetchURLs) == 1 && pushURLs[0] != fetchURLs[0]) || (len(rawFetchURLs) == 1 && pushURLs[0] != rawFetchURLs[0])) {
+					origURL := ""
+					if len(rawFetchURLs) == 1 {
+						origURL = rawFetchURLs[0]
+					} else if len(fetchURLs) == 1 {
+						origURL = fetchURLs[0]
+					}
 					risks = append(risks, PushRisk{
 						Remote:  remote,
-						Kind:    "explicit_archive_push_refspec",
-						Message: fmt.Sprintf("remote %q has explicit push refspec %q targeting forge-history", remote, spec),
+						Kind:    "rewritten_push_url",
+						Message: fmt.Sprintf("remote %q push URL %s differs from configured URL %s (check pushurl/insteadOf/pushInsteadOf)", remote, redactURL(pushURLs[0]), redactURL(origURL)),
+					})
+				}
+
+				if oid, exists, err := s.ResolveRefStrict(ctx, "refs/remotes/"+remote+"/forge-history"); err == nil && exists {
+					risks = append(risks, PushRisk{
+						Remote:  remote,
+						Kind:    "existing_remote_archive",
+						Message: fmt.Sprintf("remote-tracking ref refs/remotes/%s/forge-history already exists (%s)", remote, oid),
 					})
 				}
 			}
-		}
-
-		rawFetchURLs := getRawRemoteURLs(ctx, s, remote)
-		fetchURLs := getRemoteURLs(ctx, s, remote, false)
-		pushURLs := getRemoteURLs(ctx, s, remote, true)
-		if len(pushURLs) > 1 {
-			redacted := redactURLList(pushURLs)
-			risks = append(risks, PushRisk{
-				Remote:  remote,
-				Kind:    "multiple_push_urls",
-				Message: fmt.Sprintf("remote %q resolves to %d push destinations: %s", remote, len(pushURLs), strings.Join(redacted, ", ")),
-			})
-		} else if len(pushURLs) == 1 && ((len(fetchURLs) == 1 && pushURLs[0] != fetchURLs[0]) || (len(rawFetchURLs) == 1 && pushURLs[0] != rawFetchURLs[0])) {
-			origURL := ""
-			if len(rawFetchURLs) == 1 {
-				origURL = rawFetchURLs[0]
-			} else if len(fetchURLs) == 1 {
-				origURL = fetchURLs[0]
-			}
-			risks = append(risks, PushRisk{
-				Remote:  remote,
-				Kind:    "rewritten_push_url",
-				Message: fmt.Sprintf("remote %q push URL %s differs from configured URL %s (check pushurl/insteadOf/pushInsteadOf)", remote, redactURL(pushURLs[0]), redactURL(origURL)),
-			})
-		}
-
-		if oid, exists, err := s.ResolveRefStrict(ctx, "refs/remotes/"+remote+"/forge-history"); err == nil && exists {
-			risks = append(risks, PushRisk{
-				Remote:  remote,
-				Kind:    "existing_remote_archive",
-				Message: fmt.Sprintf("remote-tracking ref refs/remotes/%s/forge-history already exists (%s)", remote, oid),
-			})
 		}
 	}
 	for _, key := range []string{"branch.forge-history.remote", "branch.forge-history.pushRemote"} {

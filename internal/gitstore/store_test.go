@@ -374,6 +374,23 @@ func TestPushRiskHardeningAndFlagLikeRemote(t *testing.T) {
 	if kinds["archive_tracking_configured"] != 2 {
 		t.Fatalf("expected 2 archive_tracking_configured warnings, got %+v", kinds)
 	}
+
+	// Branch tracking push risk must still be detected in repos with no named remotes.
+	noRemDir, noRemEnv := initSourceRepo(t)
+	stNoRem, err := Open(ctx, noRemDir, OpenOptions{Env: noRemEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, noRemDir, noRemEnv, "config", "branch.forge-history.pushRemote", "https://example.com/archive.git")
+	foundNoRem := false
+	for _, r := range stNoRem.InspectPushRisks(ctx) {
+		if r.Kind == "archive_tracking_configured" {
+			foundNoRem = true
+		}
+	}
+	if !foundNoRem {
+		t.Fatal("expected archive_tracking_configured warning even without named remotes")
+	}
 }
 
 func TestWindowsEnvNormalization(t *testing.T) {

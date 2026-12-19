@@ -102,7 +102,13 @@ func validateInheritedEnvForOS(ctx context.Context, env []string, gitBin, goos s
 			return fmt.Errorf("%w: failed to verify GIT_EXEC_PATH: %v", ErrHostileEnvironment, err)
 		}
 		expected := strings.TrimSpace(out.String())
-		if filepath.Clean(inheritedExecPath) != filepath.Clean(expected) {
+		cleanInherited := filepath.Clean(inheritedExecPath)
+		cleanExpected := filepath.Clean(expected)
+		equal := cleanInherited == cleanExpected
+		if goos == "windows" {
+			equal = strings.EqualFold(cleanInherited, cleanExpected)
+		}
+		if !equal {
 			return fmt.Errorf("%w: GIT_EXEC_PATH=%q does not match installed git --exec-path %q", ErrHostileEnvironment, inheritedExecPath, expected)
 		}
 	}

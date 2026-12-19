@@ -58,6 +58,11 @@ func main() {
 	if strings.TrimSpace(*version) == "" {
 		fatalf("--version is required")
 	}
+	for name, val := range map[string]string{"--version": *version, "--commit": *commit, "--date": *buildDate} {
+		if strings.ContainsAny(val, " \t\r\n") {
+			fatalf("%s must not contain whitespace", name)
+		}
+	}
 	if err := os.MkdirAll(*outDir, 0o755); err != nil {
 		fatalf("create output dir: %v", err)
 	}
