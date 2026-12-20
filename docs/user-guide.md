@@ -43,10 +43,16 @@ git config --get alias.forge
 git forge --version
 ```
 
-Hypomnema prints:
+Release archives print:
 
 ```text
 hypomnema git-forge v0.1.0 (format v1, ...)
+```
+
+Source builds print:
+
+```text
+hypomnema git-forge v0.1.0-dev (format v1, ...)
 ```
 
 Never overwrite another installation silently.
