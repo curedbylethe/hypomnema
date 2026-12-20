@@ -79,7 +79,9 @@ Required coverage keys: `issues`, `pulls`, `issue_comments`, `reviews`, `review_
 
 Offline inventory uses the provider, instance, and repository ID in each tip's manifest. Two archives can have the same slug and refer to different repositories. Visibility, run, and coverage describe the observations recorded at that tip. Status validates the manifest, including the timestamps, reason, evidence, and unique paths of its unconfirmed entries. Verify also checks that each path resolves to a stored record. The inventory is a CLI report outside the v1 tree. Full verification also supports a checkout that contains only the named archive branch. Each ref describes one history. To verify that a transfer carried every intended history, compare the restored inventory against the [inventory saved before transfer](user-guide.md#migration-and-offline-recovery).
 
-## Relational validation
+## Shared Jujutsu repository report
+
+Single-archive status and the `status --all --json` inventory include an additive `shared_repository` report for the selected ref. It records the selected full ref, tip OID or absence, cached tracking archive peers, `.jj` markers found at Git worktree roots, uncertainty, limitations, exposure (`shared`, `unknown`, or `none_detected`), whether acknowledgment is required, and a deterministic state digest. This report is a CLI diagnostic outside the v1 archive tree; it does not change canonical JSON, schema files, record paths, or transcript rendering. A missing marker is reported only as `none_detected` plus the separate-workspace limitation, never as proof of isolation. The acknowledgment flag for writes is operation- and ref-scoped and is never stored in archive history.
 
 `Snapshot.Validate()` enforces:
 

@@ -158,6 +158,8 @@ func printCommandHelp(w io.Writer, cmd string) error {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --acknowledge-disclosure  Required on first write; future broad pushes may expose archive history")
+		fmt.Fprintln(w, "  --acknowledge-shared-repo-risk <full-ref>")
+		fmt.Fprintln(w, "                            Acknowledge shared Jujutsu repository risk for this exact ref and operation only")
 		fmt.Fprintln(w, "  --repo-dir <dir>          Source Git repository directory (default \".\")")
 		fmt.Fprintln(w, "  --archive-name <name>     Select forge-history-<name> (lowercase letters, digits, hyphens)")
 		fmt.Fprintln(w, "  --remote <name>           Git remote name pointing to GitHub.com")
@@ -184,6 +186,8 @@ func printCommandHelp(w io.Writer, cmd string) error {
 		fmt.Fprintln(w, "  --repo <owner/repo>       Explicit GitHub slug (mutually exclusive with --remote)")
 		fmt.Fprintln(w, "  --allow-source-mismatch   Allow --repo to differ from origin remote")
 		fmt.Fprintln(w, "  --allow-owner-change      Authorize origin owner_id or visibility changes")
+		fmt.Fprintln(w, "  --acknowledge-shared-repo-risk <full-ref>")
+		fmt.Fprintln(w, "                            Acknowledge shared Jujutsu repository risk for this exact ref and operation only")
 		fmt.Fprintln(w, "  --overlap-seconds <n>     Incremental overlap window in seconds (default 300)")
 		fmt.Fprintln(w, "  --token-file <path>       Read-only GitHub token file (overrides env vars)")
 		fmt.Fprintln(w, "  --quiet                   Suppress progress output on stderr")
@@ -194,7 +198,7 @@ func printCommandHelp(w io.Writer, cmd string) error {
 	case "status":
 		fmt.Fprintln(w, "usage: git forge status [flags]")
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Show offline archive identity, sync state, freshness, coverage, uncertainty, exclusions, hooks, and push risks.")
+		fmt.Fprintln(w, "Show offline archive identity, sync state, freshness, coverage, uncertainty, exclusions, shared repository markers, hooks, and push risks.")
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --repo-dir <dir>  Source Git repository directory (default \".\")")
@@ -226,12 +230,15 @@ func printCommandHelp(w io.Writer, cmd string) error {
 	case "snapshot":
 		fmt.Fprintln(w, "usage: git forge snapshot import --from <dir> [flags]")
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Validate and publish a local canonical JSON snapshot fixture directory into refs/heads/forge-history.")
+		fmt.Fprintln(w, "Validate and publish a local canonical JSON snapshot fixture directory into the selected archive ref (refs/heads/forge-history by default).")
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --from <dir>              Snapshot fixture directory (required)")
 		fmt.Fprintln(w, "  --repo-dir <dir>          Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --archive-name <name>     Select forge-history-<name> (lowercase letters, digits, hyphens)")
 		fmt.Fprintln(w, "  --acknowledge-disclosure  Required on first write")
+		fmt.Fprintln(w, "  --acknowledge-shared-repo-risk <full-ref>")
+		fmt.Fprintln(w, "                            Acknowledge shared Jujutsu repository risk for this exact ref and operation only")
 		fmt.Fprintln(w, "  --allow-owner-change      Authorize origin owner_id or visibility changes")
 		fmt.Fprintln(w, "  --json                    Emit JSON result on stdout")
 		return nil
@@ -359,6 +366,10 @@ func actionableHint(err error, accessClass string) string {
 	switch {
 	case errors.Is(err, gitstore.ErrDisclosureNotAcknowledged):
 		return "review push-risk warnings above, then re-run with --acknowledge-disclosure"
+	case errors.Is(err, gitstore.ErrSharedRepositoryNotAcknowledged):
+		return "review shared Jujutsu repository markers with 'git forge status', then re-run with --acknowledge-shared-repo-risk <full-ref> for this operation only"
+	case errors.Is(err, gitstore.ErrSharedRepositoryChanged):
+		return "shared repository markers or cached peers changed mid-run; inspect 'git forge status' and retry"
 	case errors.Is(err, github.ErrAuthFailed):
 		return "check that your GitHub token is valid, unexpired, and supplied via --token-file or HYPOMNEMA_GITHUB_TOKEN/GITHUB_TOKEN/GH_TOKEN"
 	case errors.Is(err, github.ErrForbidden):
@@ -437,6 +448,42 @@ func emitCLIError(stderr io.Writer, cmd string, err error, tok, accessClass stri
 	return 1
 }
 
+func printSharedRepositoryReport(w io.Writer, rep *gitstore.SharedRepositoryReport, includeLimitations bool) {
+	if rep == nil {
+		return
+	}
+	tip := "absent"
+	if rep.TipPresent {
+		tip = rep.TipOID
+	}
+	fmt.Fprintf(w, "shared-repository: selected ref %s tip %s exposure=%s requires_acknowledgment=%t\n", rep.SelectedRef, tip, rep.Exposure, rep.RequiresAcknowledgment)
+	if rep.RequiresAcknowledgment {
+		fmt.Fprintf(w, "shared-repository: Jujutsu bookmark import/export, forget, abandon, or rewrite operations can move or remove the only archive ref; this acknowledgment covers only this operation and %s and is never persisted.\n", rep.SelectedRef)
+	}
+	for _, marker := range rep.Markers {
+		fmt.Fprintf(w, "shared-repository [%s]: %s (%s)\n", marker.Kind, marker.Path, marker.Detail)
+	}
+	for _, peer := range rep.CachedPeers {
+		fmt.Fprintf(w, "shared-repository peer: %s (%s)\n", peer.Ref, peer.OID)
+	}
+	for _, uncertainty := range rep.Uncertainty {
+		fmt.Fprintf(w, "shared-repository uncertainty: %s\n", uncertainty)
+	}
+	if includeLimitations {
+		for _, limitation := range rep.Limitations {
+			fmt.Fprintf(w, "shared-repository limitation: %s\n", limitation)
+		}
+	}
+}
+
+func checkSharedRepositoryCLI(ctx context.Context, st *gitstore.Store, ackRef string, stderr io.Writer) (*gitstore.SharedRepositoryReport, error) {
+	rep, err := st.CheckSharedRepository(ctx, st.ArchiveRef(), "", ackRef)
+	if rep != nil && (rep.RequiresAcknowledgment || len(rep.Markers) > 0 || ackRef != "") {
+		printSharedRepositoryReport(stderr, rep, ackRef != "" || rep.RequiresAcknowledgment)
+	}
+	return rep, err
+}
+
 func printDisclosureWarning(stderr io.Writer, st *gitstore.Store, ctx context.Context) {
 	fmt.Fprintf(stderr, "disclosure: first write creates local orphan branch %s (no Git network writes performed).\n", st.ArchiveRef())
 	fmt.Fprintln(stderr, "disclosure: future broad pushes (git push --all, git push --mirror, wildcards) or backups may expose full archive history including prior edits and embedded secrets.")
@@ -486,6 +533,7 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	repo := fs.String("repo", "", "Explicit GitHub owner/repo slug (mutually exclusive with --remote)")
 	allowMismatch := fs.Bool("allow-source-mismatch", false, "Allow --repo to differ from origin remote")
 	ack := fs.Bool("acknowledge-disclosure", false, "Acknowledge that creating the archive branch may expose archived content on future broad pushes")
+	sharedAck := fs.String("acknowledge-shared-repo-risk", "", "Acknowledge shared Jujutsu repository risk for this exact selected ref and operation")
 	overlapSec := fs.Int("overlap-seconds", github.DefaultOverlapSeconds, "Incremental overlap window recorded in manifest")
 	tokenFile := fs.String("token-file", "", "Optional path to file containing a read-only GitHub token")
 	quiet := fs.Bool("quiet", false, "Suppress progress messages")
@@ -524,6 +572,10 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	if existingOID != "" {
 		fmt.Fprintf(stderr, "archive error: archive already exists at %s (%s); use sync with the same archive selection\n", existingRef, existingOID)
 		return 1
+	}
+	sharedReport, err := checkSharedRepositoryCLI(ctx, st, *sharedAck, stderr)
+	if err != nil {
+		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	printDisclosureWarning(stderr, st, ctx)
 	if !*ack {
@@ -572,8 +624,10 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	}
 	empty := ""
 	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
-		AcknowledgeDisclosure: true,
-		ExpectedParentOID:     &empty,
+		AcknowledgeDisclosure:          true,
+		ExpectedParentOID:              &empty,
+		ExpectedSharedRepositoryState:  sharedReport.State,
+		AcknowledgeSharedRepositoryRef: *sharedAck,
 	})
 	if err != nil {
 		return emitCLIError(stderr, "archive", err, tok, client.AccessClass())
@@ -604,6 +658,7 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	repo := fs.String("repo", "", "Explicit GitHub owner/repo slug (mutually exclusive with --remote)")
 	allowMismatch := fs.Bool("allow-source-mismatch", false, "Allow --repo to differ from origin remote")
 	allowOwnerChange := fs.Bool("allow-owner-change", false, "Explicitly authorize origin owner_id or visibility changes")
+	sharedAck := fs.String("acknowledge-shared-repo-risk", "", "Acknowledge shared Jujutsu repository risk for this exact selected ref and operation")
 	overlapSec := fs.Int("overlap-seconds", github.DefaultOverlapSeconds, "Incremental overlap window in seconds")
 	tokenFile := fs.String("token-file", "", "Optional path to file containing a read-only GitHub token")
 	quiet := fs.Bool("quiet", false, "Suppress progress messages")
@@ -659,6 +714,10 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	case "diverged", "remotes_diverged":
 		return emitCLIError(stderr, "sync", gitstore.ErrDivergedHistory, "", prevSnap.Manifest.Access.Class)
 	}
+	sharedReport, err := checkSharedRepositoryCLI(ctx, st, *sharedAck, stderr)
+	if err != nil {
+		return emitCLIError(stderr, "sync", err, "", prevSnap.Manifest.Access.Class)
+	}
 
 	src, err := github.ResolveSource(ctx, st, github.SourceOptions{
 		Remote:              *remote,
@@ -707,8 +766,10 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "[gitstore] publish: writing archive snapshot to %s\n", st.ArchiveRef())
 	}
 	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
-		AllowOwnerOrVisibilityChange: *allowOwnerChange,
-		ExpectedParentOID:            &baseOID,
+		AllowOwnerOrVisibilityChange:   *allowOwnerChange,
+		ExpectedParentOID:              &baseOID,
+		ExpectedSharedRepositoryState:  sharedReport.State,
+		AcknowledgeSharedRepositoryRef: *sharedAck,
 	})
 	if err != nil {
 		return emitCLIError(stderr, "sync", err, tok, client.AccessClass())
@@ -911,6 +972,12 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 
 	}
 
+	if rep.SharedRepository != nil {
+		fmt.Fprintln(stdout)
+		fmt.Fprintln(stdout, "Shared Jujutsu Repository Risk:")
+		printSharedRepositoryReport(stdout, rep.SharedRepository, true)
+	}
+
 	if rep.Run != nil || len(rep.Coverage) > 0 {
 		fmt.Fprintln(stdout)
 		fmt.Fprintln(stdout, "Freshness & Coverage (distinct from integrity):")
@@ -999,6 +1066,9 @@ func printArchiveInventory(w io.Writer, inventory *gitstore.ArchiveInventory) {
 		}
 		for _, warning := range entry.Warnings {
 			fmt.Fprintf(w, "  Warning: %q\n", warning)
+		}
+		if entry.SharedRepository != nil {
+			printSharedRepositoryReport(w, entry.SharedRepository, false)
 		}
 	}
 }
@@ -1241,7 +1311,9 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fromDir := fs.String("from", "", "Path to canonical JSON snapshot fixture directory")
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
+	archiveName := archiveNameFlag(fs)
 	ack := fs.Bool("acknowledge-disclosure", false, "Acknowledge that creating forge-history may expose archived content on future broad pushes")
+	sharedAck := fs.String("acknowledge-shared-repo-risk", "", "Acknowledge shared Jujutsu repository risk for this exact selected ref and operation")
 	allowChange := fs.Bool("allow-owner-change", false, "Explicitly authorize origin owner_id or visibility changes")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	if done, code := parseCommandFlags(fs, args[1:], "snapshot", stdout, stderr); done {
@@ -1262,16 +1334,27 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signalContext()
 	defer stop()
-	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
+	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{ArchiveName: *archiveName})
 	if err != nil {
 		return emitCLIError(stderr, "snapshot import", err, "", "")
 	}
-	if existingRef, existingOID, selErr := st.SelectArchiveRef(ctx, ""); selErr == nil && existingOID == "" && existingRef == archive.ArchiveRef {
+	existingRef, baseOID, selErr := st.SelectArchiveRef(ctx, "")
+	if selErr != nil {
+		return emitCLIError(stderr, "snapshot import", selErr, "", "")
+	}
+	if baseOID == "" && existingRef == st.ArchiveRef() {
 		printDisclosureWarning(stderr, st, ctx)
 	}
+	sharedReport, err := checkSharedRepositoryCLI(ctx, st, *sharedAck, stderr)
+	if err != nil {
+		return emitCLIError(stderr, "snapshot import", err, "", "")
+	}
 	res, err := st.Publish(ctx, snap, gitstore.PublishOptions{
-		AcknowledgeDisclosure:        *ack,
-		AllowOwnerOrVisibilityChange: *allowChange,
+		AcknowledgeDisclosure:          *ack,
+		AllowOwnerOrVisibilityChange:   *allowChange,
+		ExpectedParentOID:              &baseOID,
+		ExpectedSharedRepositoryState:  sharedReport.State,
+		AcknowledgeSharedRepositoryRef: *sharedAck,
 	})
 	if err != nil {
 		return emitCLIError(stderr, "snapshot import", err, "", "")
@@ -1294,7 +1377,7 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Published %s (tree %s, subtrees reused=%d, created=%d)\n",
 		res.TipOID, res.TreeOID, res.SubtreesReused, res.SubtreesCreated)
 	if res.Initialized {
-		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", archive.ArchiveRef)
+		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", st.ArchiveRef())
 	}
 	if res.SeededFromRemote != "" {
 		fmt.Fprintf(stdout, "Continued from remote-tracking ref %s\n", res.SeededFromRemote)
