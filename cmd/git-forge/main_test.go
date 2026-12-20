@@ -470,6 +470,69 @@ func TestCLIHelpFlagsDisclosureAndHints(t *testing.T) {
 	}
 }
 
+func TestVerifyRemotesDivergedReportedWithoutIntegrityFailure(t *testing.T) {
+	repoDir := t.TempDir()
+	env := isolatedEnv(t, "")
+	gitEnv := append(append([]string(nil), env...),
+		"GIT_AUTHOR_NAME=Source", "GIT_AUTHOR_EMAIL=source@example.com",
+		"GIT_COMMITTER_NAME=Source", "GIT_COMMITTER_EMAIL=source@example.com",
+	)
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "init", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "add", "README.md")
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "commit", "-m", "init")
+
+	baseFixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	if code := runWithConfig([]string{"snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--acknowledge-disclosure"}, cliConfig{}, &out, &errBuf); code != 0 {
+		t.Fatalf("snapshot import failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	oidAOut, err := runCmd(t, repoDir, gitEnv, "git", "rev-parse", "refs/heads/forge-history")
+	if err != nil {
+		t.Fatalf("rev-parse baseline: %v\n%s", err, oidAOut)
+	}
+	treeOut, err := runCmd(t, repoDir, gitEnv, "git", "rev-parse", "refs/heads/forge-history^{tree}")
+	if err != nil {
+		t.Fatalf("rev-parse tree: %v\n%s", err, treeOut)
+	}
+	oidBOut, err := runCmd(t, repoDir, gitEnv, "git", "commit-tree", strings.TrimSpace(treeOut), "-m", "divergent root")
+	if err != nil {
+		t.Fatalf("commit-tree: %v\n%s", err, oidBOut)
+	}
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "update-ref", "refs/remotes/origin/forge-history", strings.TrimSpace(oidAOut)); err != nil {
+		t.Fatalf("update origin ref: %v\n%s", err, out)
+	}
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "update-ref", "refs/remotes/upstream/forge-history", strings.TrimSpace(oidBOut)); err != nil {
+		t.Fatalf("update upstream ref: %v\n%s", err, out)
+	}
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "update-ref", "-d", "refs/heads/forge-history"); err != nil {
+		t.Fatalf("delete local archive ref: %v\n%s", err, out)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"verify", "--repo-dir", repoDir}, cliConfig{}, &out, &errBuf); code != 0 {
+		t.Fatalf("verify diverged remotes exited %d: stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	for _, want := range []string{"Integrity: NOT CHECKED", "Sync state: remotes_diverged"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("verify text output missing %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"verify", "--json", "--repo-dir", repoDir}, cliConfig{}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"sync_state": "remotes_diverged"`) {
+		t.Fatalf("verify JSON diverged output failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+}
+
 func TestEmitCLIErrorCancellationOutcomes(t *testing.T) {
 	cases := []struct {
 		cmd  string

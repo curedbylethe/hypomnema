@@ -28,7 +28,7 @@
 
 ## D-5: Installed Git plumbing with strict environment isolation
 
-- **Decision:** Write blobs with `git hash-object -w --no-filters --stdin-paths`, build trees bottom-up with depth-batched `git mktree -z --batch` reusing unchanged subtree OIDs, commit with `git commit-tree`, and publish via conditional `git update-ref --no-deref --stdin` with hostile-env rejection, allowlisted child env, prepared-state rechecks, and conservative recovery.
+- **Decision:** Write blobs with `git hash-object -w --no-filters --stdin-paths`, build trees bottom-up with depth-batched `git mktree -z --batch` reusing unchanged subtree OIDs, commit with `git commit-tree`, and publish via conditional `git update-ref --no-deref --stdin` with hostile-env rejection, allowlisted child env, prepared-state rechecks, and conservative recovery. Run lost-ack and post-commit ref checks with `context.WithoutCancel` plus a short timeout, preserve cancellation chains, and return an explicit committed/verified-unchanged/unverified outcome. Offline verification classifies divergent remote-tracking selection as `remotes_diverged` rather than an integrity failure.
 - **Rejected alternatives:** Checkout/index/stash workflows (risk mutating user state), per-file `hash-object` calls (high startup overhead), auto-deleting `.lock` files, or disabling hooks (bypasses repository policy).
 - **Consequences:** Source refs, `HEAD`, index, working tree, and config remain untouched. Named config hooks, filesystem hooks, and commit signing policies remain enforced.
 

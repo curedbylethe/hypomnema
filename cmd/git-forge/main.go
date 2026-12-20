@@ -930,18 +930,24 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "verify error: %v\n", err)
 			return 1
 		}
-		if !rep.IntegrityOK {
+		if !rep.IntegrityOK && rep.SyncState != "remotes_diverged" {
 			return 1
 		}
 		return 0
 	}
 
 	state := "FAIL"
-	if rep.IntegrityOK {
+	switch {
+	case rep.IntegrityOK:
 		state = "PASS"
+	case rep.SyncState == "remotes_diverged":
+		state = "NOT CHECKED"
 	}
 	fmt.Fprintf(stdout, "Integrity: %s\n", state)
 	fmt.Fprintf(stdout, "Ref:       %s\n", rep.Ref)
+	if rep.SyncState != "" {
+		fmt.Fprintf(stdout, "Sync state: %s\n", rep.SyncState)
+	}
 	if rep.TipOID != "" {
 		fmt.Fprintf(stdout, "Tip:       %s\n", rep.TipOID)
 	}
@@ -1016,7 +1022,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	if !rep.IntegrityOK {
+	if !rep.IntegrityOK && rep.SyncState != "remotes_diverged" {
 		return 1
 	}
 	return 0

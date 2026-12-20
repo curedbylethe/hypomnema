@@ -73,7 +73,7 @@ Before writing, `Publish` verifies:
 - multiple push URLs or push URLs rewritten via `pushurl`, `insteadOf`, or `pushInsteadOf` (credentials redacted)
 - existing `refs/remotes/<name>/forge-history` refs
 
-`Status` and `Verify` report integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). When multiple remote-tracking archives diverge without a local branch, `Status` reports `sync_state: "remotes_diverged"` without error so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
+`Status` and `Verify` report integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). When multiple remote-tracking archives diverge without a local branch, both report `sync_state: "remotes_diverged"` without error or integrity failure so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
 
 To share the archive deliberately after reviewing the destination owner, visibility, and full archive history:
 

@@ -235,6 +235,8 @@ Both commands work completely offline and separate five distinct concepts:
 
 Passing `Integrity: PASS` does **not** mean the archive is up to date or complete with respect to every historical GitHub event.
 
+When multiple remote-tracking archives diverge without a local branch, both `status` and `verify` report `remotes_diverged` without treating selection divergence as an integrity failure; `verify` exits 0 with integrity not checked.
+
 Pass `--json` to either command for structured automation output.
 
 ---
