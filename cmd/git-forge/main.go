@@ -66,15 +66,35 @@ func runWithConfig(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 
 	switch cmd {
 	case "--version", "-v", "version":
+		if len(rest) != 0 {
+			fmt.Fprintf(stderr, "%s error: unexpected argument %q\n", cmd, rest[0])
+			return 2
+		}
 		fmt.Fprintln(stdout, formatVersion())
 		return 0
 	case "--help", "-h":
+		if len(rest) != 0 {
+			fmt.Fprintf(stderr, "%s error: unexpected argument %q\n", cmd, rest[0])
+			return 2
+		}
 		printUsage(stdout)
 		return 0
 	case "help":
 		if len(rest) == 0 {
 			printUsage(stdout)
 			return 0
+		}
+		if rest[0] == "-h" || rest[0] == "--help" {
+			if len(rest) > 1 {
+				fmt.Fprintf(stderr, "help error: unexpected argument %q\n", rest[1])
+				return 2
+			}
+			printUsage(stdout)
+			return 0
+		}
+		if len(rest) > 1 {
+			fmt.Fprintf(stderr, "help error: unexpected argument %q\n", rest[1])
+			return 2
 		}
 		if err := printCommandHelp(stdout, rest[0]); err != nil {
 			fmt.Fprintf(stderr, "git-forge: %v\n", err)

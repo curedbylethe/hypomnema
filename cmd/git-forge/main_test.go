@@ -366,6 +366,8 @@ func TestCLIHelpFlagsDisclosureAndHints(t *testing.T) {
 		{"help", "inspect"},
 		{"help", "snapshot"},
 		{"help", "version"},
+		{"help", "--help"},
+		{"help", "-h"},
 		{"archive", "--help"},
 		{"sync", "-h"},
 		{"status", "--help"},
@@ -385,6 +387,22 @@ func TestCLIHelpFlagsDisclosureAndHints(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := runWithConfig([]string{"help", "bogus"}, cliConfig{}, &out, &errBuf); code != 2 {
 		t.Fatalf("expected exit 2 for unknown help topic, got %d", code)
+	}
+
+	// Extra arguments on top-level help and version forms are rejected.
+	for _, args := range [][]string{
+		{"version", "extra"},
+		{"version", "--bogus"},
+		{"--version", "extra"},
+		{"help", "archive", "extra"},
+		{"-h", "archive"},
+		{"help", "--help", "extra"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := runWithConfig(args, cliConfig{}, &out, &errBuf); code != 2 {
+			t.Errorf("%v: expected exit 2, got %d (stdout=%q stderr=%q)", args, code, out.String(), errBuf.String())
+		}
 	}
 
 	// Unexpected positional arg on archive hints --repo.
