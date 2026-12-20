@@ -58,7 +58,7 @@ Before writing, `Publish` verifies:
 
 `git forge status --ref <full-ref>` reads the selected tip. For branch and tracking refs, it compares copies with the same branch name and the same provider, instance, and repository ID. A malformed peer makes the comparison unknown. A readable ref with a different identity is reported as a warning and excluded from the comparison. Run `git forge status` without a ref to see push risks for the default archive branch.
 
-`git forge status --all` lists `forge-history` and `forge-history-<name>` under `refs/heads/` and `refs/remotes/<remote>/`. Each row shows the full ref and OID, local and cached tracking state, and the identity, visibility, run window, and coverage at that tip. Unreadable or symbolic candidates appear with warnings. Use `--all --json` for the inventory object. Single-archive JSON retains its existing fields.
+`git forge status --all` lists `forge-history` and `forge-history-<name>` under `refs/heads/` and `refs/remotes/<remote>/`. Each row shows the full ref and OID, local and cached tracking state, and the identity, visibility, run window, and coverage at that tip. Unreadable or symbolic candidates appear with warnings. Git can omit dangling symbolic refs from enumeration. Inventory probes the default branch and peers of discovered histories at configured remotes. Use `--ref` to check a specific ref that is absent from the inventory. Use `--all --json` for the inventory object. Single-archive JSON retains its existing fields.
 
 Both commands read local Git data. Tracking tips may be stale. The last capture window measures archive freshness at the selected tip. Live remote freshness is unknown. Use `git forge verify --ref <full-ref>` for archive integrity checks.
 

@@ -1,8 +1,11 @@
 package gitstore
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -85,13 +88,18 @@ func TestStatusScopesExplicitArchive(t *testing.T) {
 	if !errors.Is(err, ErrInvalidArchive) || !strings.Contains(err.Error(), tracking) {
 		t.Fatalf("malformed selection: %v", err)
 	}
-	const symbolic = "refs/remotes/backup/forge-history-new"
-	runGitTest(t, dir, env, "symbolic-ref", symbolic, local)
+	runGitTest(t, dir, env, "remote", "add", "team/backup", "https://example.invalid/backup")
+	const symbolic = "refs/remotes/team/backup/forge-history-new"
+	const absent = "refs/heads/absent"
+	runGitTest(t, dir, env, "symbolic-ref", symbolic, absent)
 	if _, err := s.Status(ctx, symbolic); !errors.Is(err, ErrSymbolicRef) {
 		t.Fatalf("symbolic selection: %v", err)
 	}
-	const independent = "refs/remotes/backup/forge-history-other"
+	const independent = "refs/remotes/team/backup/forge-history-other"
 	runGitTest(t, dir, env, "update-ref", independent, tip.TipOID)
+	runGitTest(t, dir, env, "update-ref", "refs/heads/forge-history-other", root.TipOID)
+	assertStatus(independent, "local_behind", root.TipOID, 1)
+
 	before := runGitTest(t, dir, env, "show-ref")
 	if rep := assertStatus(local, "unknown", old.TipOID, 0); len(rep.Warnings) != 2 {
 		t.Fatalf("expected warnings for both invalid peers, got %v", rep.Warnings)
@@ -100,13 +108,13 @@ func TestStatusScopesExplicitArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all.RemoteFreshness != "unknown" || len(all.Archives) != 6 {
+	if all.RemoteFreshness != "unknown" || len(all.Archives) != 7 {
 		t.Fatalf("inventory freshness or ref count: %s, %d", all.RemoteFreshness, len(all.Archives))
 	}
 	for _, entry := range all.Archives {
 		switch entry.Ref {
 		case independent:
-			if entry.SyncState != "remote_only" || entry.OID != tip.TipOID ||
+			if entry.SyncState != "local_behind" || entry.OID != tip.TipOID || entry.LocalTip != root.TipOID ||
 				entry.Origin.RepositoryID != second.Manifest.Origin.RepositoryID ||
 				entry.Origin.Visibility != "private" || entry.Run.End != second.Manifest.Run.End ||
 				entry.Coverage["issues"].Mode != "full" {
@@ -123,7 +131,47 @@ func TestStatusScopesExplicitArchive(t *testing.T) {
 			}
 		}
 	}
+	if target := runGitTest(t, dir, env, "symbolic-ref", symbolic); target != absent {
+		t.Fatalf("symbolic ref changed to %q", target)
+	}
 	if after := runGitTest(t, dir, env, "show-ref"); after != before {
 		t.Fatalf("offline status changed refs: before=%q after=%q", before, after)
+	}
+}
+
+func TestStatusRejectsIncompleteManifest(t *testing.T) {
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	s, err := Open(ctx, dir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := loadFixture(t, "v1_baseline")
+	fixture.Manifest.Coverage = map[string]archive.FamilyCoverage{}
+	raw, err := json.Marshal(fixture.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := s.run(ctx, nil, bytes.NewReader(raw), "hash-object", "-w", "--stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := s.run(ctx, nil, strings.NewReader(fmt.Sprintf("100644 blob %s\tmanifest.json\n", bytes.TrimSpace(blob))), "mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tip := runGitTest(t, dir, env, "commit-tree", strings.TrimSpace(string(tree)), "-m", "incomplete manifest")
+	runGitTest(t, dir, env, "update-ref", archive.ArchiveRef, tip)
+	if _, err := s.Status(ctx, archive.ArchiveRef); !errors.Is(err, ErrInvalidArchive) ||
+		!strings.Contains(err.Error(), "manifest.coverage missing required family") {
+		t.Fatalf("incomplete coverage selection: %v", err)
+	}
+	inventory, err := s.StatusAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory.Archives) != 1 || inventory.Archives[0].SyncState != "invalid" ||
+		len(inventory.Archives[0].Warnings) == 0 {
+		t.Fatalf("incomplete coverage inventory: %+v", inventory)
 	}
 }

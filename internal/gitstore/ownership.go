@@ -195,7 +195,7 @@ func (s *Store) verifyAncestryChain(ctx context.Context, tipOID string, allowNam
 	headIsArchive := false
 	if sym, target, symErr := s.IsSymbolicRef(ctx, "HEAD"); symErr == nil && sym {
 		headIsArchive = target == archive.ArchiveRef
-		if allowNamedHead && !headIsArchive && isArchiveStatusBranch(archiveStatusBranch(target)) {
+		if allowNamedHead && !headIsArchive && isArchiveStatusBranch(archiveStatusBranch(target, nil)) {
 			m, err := s.ReadManifest(ctx, "HEAD")
 			headIsArchive = err == nil && archive.ValidateManifest(m) == nil
 		}

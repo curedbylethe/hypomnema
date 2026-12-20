@@ -162,7 +162,6 @@ func (s *Snapshot) Validate() error {
 		return err
 	}
 
-	runStart, _ := parseRFC3339UTC(s.Manifest.Run.Start, "manifest.run.start")
 	recordPaths := make(map[string]bool)
 
 	labelIDs := make(map[string]bool, len(s.Labels))
@@ -576,7 +575,7 @@ func (s *Snapshot) Validate() error {
 		seenUnconfirmed[u.Path] = true
 	}
 
-	// Verify exact stored counts and checkpoint semantics per coverage family.
+	// Verify exact stored counts per coverage family.
 	actualCounts := map[string]int{
 		"issues":          len(s.Issues),
 		"pulls":           len(s.PullRequests),
@@ -588,20 +587,8 @@ func (s *Snapshot) Validate() error {
 		"patches":         len(s.Patches),
 	}
 	for _, fam := range RequiredCoverageFamilies {
-		cov, ok := s.Manifest.Coverage[fam]
-		if !ok {
-			return fmt.Errorf("%w: manifest.coverage missing required family %q", ErrValidation, fam)
-		}
-		if err := validateCoverageFamily(fam, cov, s.Manifest.Run.Mode, runStart, actualCounts[fam]); err != nil {
-			return err
-		}
-	}
-	for fam, cov := range s.Manifest.Coverage {
-		if _, isReq := actualCounts[fam]; isReq {
-			continue
-		}
-		if err := validateCoverageFamily(fam, cov, s.Manifest.Run.Mode, runStart, cov.Stored); err != nil {
-			return err
+		if stored := s.Manifest.Coverage[fam].Stored; stored != actualCounts[fam] {
+			return fmt.Errorf("%w: coverage.%s.stored is %d, actual record count is %d", ErrValidation, fam, stored, actualCounts[fam])
 		}
 	}
 
@@ -668,6 +655,16 @@ func ValidateManifest(m *Manifest) error {
 	if m.Coverage == nil {
 		return fmt.Errorf("%w: manifest.coverage is required", ErrValidation)
 	}
+	for _, fam := range RequiredCoverageFamilies {
+		if _, ok := m.Coverage[fam]; !ok {
+			return fmt.Errorf("%w: manifest.coverage missing required family %q", ErrValidation, fam)
+		}
+	}
+	for fam, cov := range m.Coverage {
+		if err := validateCoverageFamily(fam, cov, m.Run.Mode, start); err != nil {
+			return err
+		}
+	}
 	for k := range m.Extra {
 		if strings.EqualFold(k, "complete") {
 			return fmt.Errorf("%w: manifest must not contain global 'complete' field", ErrValidation)
@@ -687,15 +684,12 @@ func ValidateManifest(m *Manifest) error {
 	return nil
 }
 
-func validateCoverageFamily(fam string, cov FamilyCoverage, runMode string, runStart time.Time, actualCount int) error {
+func validateCoverageFamily(fam string, cov FamilyCoverage, runMode string, runStart time.Time) error {
 	if err := validateEnum(cov.Mode, "coverage."+fam+".mode", "full", "since", "affected_parents", "excluded"); err != nil {
 		return err
 	}
 	if cov.Stored < 0 {
 		return fmt.Errorf("%w: coverage.%s.stored must be >= 0, got %d", ErrValidation, fam, cov.Stored)
-	}
-	if cov.Stored != actualCount {
-		return fmt.Errorf("%w: coverage.%s.stored is %d, actual record count is %d", ErrValidation, fam, cov.Stored, actualCount)
 	}
 	if cov.RecoveredGaps < 0 {
 		return fmt.Errorf("%w: coverage.%s.recovered_gaps must be >= 0", ErrValidation, fam)

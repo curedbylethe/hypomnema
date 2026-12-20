@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/curedbylethe/hypomnema/internal/archive"
@@ -37,11 +38,23 @@ type statusRef struct {
 	err      error
 }
 
-func archiveStatusBranch(ref string) string {
-	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+const localStatusPrefix = "refs/heads/"
+const trackingStatusPrefix = "refs/remotes/"
+
+func archiveStatusBranch(ref string, remotes []string) string {
+	if name, ok := strings.CutPrefix(ref, localStatusPrefix); ok {
 		return name
 	}
-	if name, ok := strings.CutPrefix(ref, "refs/remotes/"); ok {
+	if name, ok := strings.CutPrefix(ref, trackingStatusPrefix); ok {
+		var remote string
+		for _, candidate := range remotes {
+			if len(candidate) > len(remote) && strings.HasPrefix(name, candidate+"/") {
+				remote = candidate
+			}
+		}
+		if remote != "" {
+			return name[len(remote)+1:]
+		}
 		_, branch, _ := strings.Cut(name, "/")
 		return branch
 	}
@@ -53,24 +66,40 @@ func isArchiveStatusBranch(branch string) bool {
 		(strings.HasPrefix(branch, "forge-history-") && len(branch) > len("forge-history-") && !strings.Contains(branch, "/"))
 }
 
-func (s *Store) statusRefs(ctx context.Context, branch string) ([]statusRef, error) {
-	out, err := s.run(ctx, nil, nil, "for-each-ref", "--sort=refname",
+func (s *Store) statusRefs(ctx context.Context, selected string) ([]statusRef, error) {
+	out, err := s.run(ctx, nil, nil, "remote")
+	if err != nil {
+		return nil, err
+	}
+	var remotes []string
+	if len(out) > 0 {
+		remotes = strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	}
+	branch := archiveStatusBranch(selected, remotes)
+	out, err = s.run(ctx, nil, nil, "for-each-ref",
 		"--format=%(refname)%09%(objectname)%09%(symref)", "refs/heads", "refs/remotes")
 	if err != nil {
 		return nil, err
 	}
 	var refs []statusRef
+	seen := make(map[string]bool)
+	branches := make(map[string]bool)
+	if branch == "" {
+		branches["forge-history"] = true
+	} else {
+		branches[branch] = true
+	}
 	for _, line := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
 		ref, rest, ok := strings.Cut(line, "\t")
 		if !ok {
 			continue
 		}
-		name := archiveStatusBranch(ref)
+		name := archiveStatusBranch(ref, remotes)
 		if (branch != "" && name != branch) || (branch == "" && !isArchiveStatusBranch(name)) {
 			continue
 		}
 		oid, sym, _ := strings.Cut(rest, "\t")
-		entry := statusRef{ref: ref, oid: oid, branch: name, tracking: strings.HasPrefix(ref, "refs/remotes/")}
+		entry := statusRef{ref: ref, oid: oid, branch: name, tracking: strings.HasPrefix(ref, trackingStatusPrefix)}
 		if sym != "" {
 			entry.err = fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, ref, sym)
 		} else {
@@ -80,7 +109,29 @@ func (s *Store) statusRefs(ctx context.Context, branch string) ([]statusRef, err
 			return nil, err
 		}
 		refs = append(refs, entry)
+		seen[ref], branches[name] = true, true
 	}
+
+	// for-each-ref skips dangling symbolic refs. Probe known counterpart names.
+	for name := range branches {
+		candidates := []string{localStatusPrefix + name}
+		for _, remote := range remotes {
+			candidates = append(candidates, trackingStatusPrefix+remote+"/"+name)
+		}
+		for _, ref := range candidates {
+			if seen[ref] {
+				continue
+			}
+			symbolic, target, err := s.IsSymbolicRef(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+			if symbolic {
+				refs = append(refs, statusRef{ref: ref, branch: name, err: fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, ref, target)})
+			}
+		}
+	}
+	slices.SortFunc(refs, func(a, b statusRef) int { return strings.Compare(a.ref, b.ref) })
 	return refs, nil
 }
 
@@ -100,9 +151,9 @@ func (s *Store) statusManifest(ctx context.Context, oid string) (*archive.Manife
 
 func (s *Store) statusExplicit(ctx context.Context, rep *StatusReport, ref string) error {
 	rep.TargetRef = ref
-	branch := archiveStatusBranch(ref)
+	branch := archiveStatusBranch(ref, nil)
 	if branch != "" {
-		refs, err := s.statusRefs(ctx, branch)
+		refs, err := s.statusRefs(ctx, ref)
 		if err != nil {
 			return err
 		}
