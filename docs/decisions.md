@@ -85,3 +85,7 @@
 - **Decision**. Publish Hypomnema in the existing Homebrew tap as a Go source formula with a checksum for the release source tarball.
 - **Rationale**. This follows the tap's packaging workflow and lets tap CI build and test the same version on macOS and Linux.
 - **Consequences**. Publish the release tag before finalizing the formula checksum. GitHub Releases also provide prebuilt binaries, including Windows builds.
+
+## D-15: Offline inventory by ref and repository identity
+
+Explicit status compares local and cached tracking copies that share a branch name and the provider, instance, and repository ID. The inventory reports each tip independently. A branch name or slug can be reused by an unrelated repository, so neither is sufficient for comparison. Recording a shared inventory in an archive tree would couple independent histories. Status validates the manifest before reporting capture metadata. Full verification checks its references against the stored records.

@@ -197,6 +197,7 @@ func printCommandHelp(w io.Writer, cmd string) error {
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --repo-dir <dir>  Source Git repository directory (default \".\")")
 		fmt.Fprintln(w, "  --ref <ref>       Explicit archive ref to inspect")
+		fmt.Fprintln(w, "  --all             List local and cached tracking archive refs")
 		fmt.Fprintln(w, "  --json            Emit JSON report on stdout")
 		return nil
 	case "verify":
@@ -299,11 +300,11 @@ func reorderInspectArgs(args []string) []string {
 }
 
 var limitationDescriptions = map[string]string{
-	"non_atomic_remote_scan":                "GitHub REST has no shared snapshot token across endpoints.",
-	"no_edit_backfill":                      "Historical comment/body edits made between runs are not backfilled.",
-	"no_thread_resolution":                  "REST does not expose GraphQL review-thread resolution state.",
+	"non_atomic_remote_scan":                  "GitHub REST has no shared snapshot token across endpoints.",
+	"no_edit_backfill":                        "Historical comment/body edits made between runs are not backfilled.",
+	"no_thread_resolution":                    "REST does not expose GraphQL review-thread resolution state.",
 	"partial_review_coverage_since_last_full": "Incremental sync only refreshed reviews on affected PRs; run 'git forge sync --full'.",
-	"provider_comment_count_discrepancy":     "GitHub reported a higher issue comment count than both /comments and /timeline exposed (e.g., hidden or deleted comments).",
+	"provider_comment_count_discrepancy":      "GitHub reported a higher issue comment count than both /comments and /timeline exposed (e.g., hidden or deleted comments).",
 }
 
 func oldestNonExcludedLastFull(coverage map[string]archive.FamilyCoverage) string {
@@ -798,6 +799,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
 	ref := fs.String("ref", "", "Optional explicit archive ref to inspect")
+	all := fs.Bool("all", false, "List local and cached tracking archive refs")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	if done, code := parseCommandFlags(fs, args, "status", stdout, stderr); done {
 		return code
@@ -806,11 +808,30 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if *all && *ref != "" {
+		fmt.Fprintln(stderr, "status: --all and --ref are mutually exclusive")
+		return 2
+	}
+
 	ctx, stop := signalContext()
 	defer stop()
 	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
 	if err != nil {
 		return emitCLIError(stderr, "status", err, "", "")
+	}
+	if *all {
+		inventory, err := st.StatusAll(ctx)
+		if err != nil {
+			return emitCLIError(stderr, "status", err, "", "")
+		}
+		if *asJSON {
+			if err := writeJSON(stdout, inventory); err != nil {
+				return emitCLIError(stderr, "status", err, "", "")
+			}
+		} else {
+			printArchiveInventory(stdout, inventory)
+		}
+		return 0
 	}
 	rep, err := st.Status(ctx, *ref)
 	if err != nil {
@@ -833,7 +854,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  Local tip:  %s\n", rep.LocalTip)
 	}
 	for _, rc := range rep.RemoteArchives {
-		fmt.Fprintf(stdout, "  Remote ref: %s (%s)\n", rc.Ref, rc.OID)
+		fmt.Fprintf(stdout, "  Cached tracking ref: %s (%s)\n", rc.Ref, rc.OID)
 	}
 	if rep.Origin != nil {
 		fmt.Fprintf(stdout, "  Origin:     %s/%s %s (repo_id=%s, owner_id=%s, visibility=%s)\n",
@@ -851,15 +872,21 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  Access:     %s (has_issues=%t, has_pull_requests=%t)\n",
 			rep.Access.Class, rep.Access.Features.HasIssues, rep.Access.Features.HasPullRequests)
 	}
-	switch rep.SyncState {
-	case "uninitialized":
-		fmt.Fprintln(stdout, "  Next step:  run 'git forge archive --acknowledge-disclosure' to create the initial baseline")
-	case "remote_only":
-		fmt.Fprintln(stdout, "  Next step:  archive discovered offline on remote-tracking ref; 'git forge sync' continues it without a second root")
-	case "local_behind":
-		fmt.Fprintln(stdout, "  Next step:  fast-forward refs/heads/forge-history from the reviewed remote before syncing")
-	case "diverged", "remotes_diverged":
-		fmt.Fprintln(stdout, "  Next step:  resolve diverged forge-history tips manually before syncing")
+	for _, warning := range rep.Warnings {
+		fmt.Fprintf(stdout, "  Warning: %q\n", warning)
+	}
+	if *ref == "" {
+		switch rep.SyncState {
+		case "uninitialized":
+			fmt.Fprintln(stdout, "  Next step:  run 'git forge archive --acknowledge-disclosure' to create the initial baseline")
+		case "remote_only":
+			fmt.Fprintln(stdout, "  Next step:  archive discovered offline on remote-tracking ref; 'git forge sync' continues it without a second root")
+		case "local_behind":
+			fmt.Fprintln(stdout, "  Next step:  fast-forward refs/heads/forge-history from the reviewed remote before syncing")
+		case "diverged", "remotes_diverged":
+			fmt.Fprintln(stdout, "  Next step:  resolve diverged forge-history tips manually before syncing")
+		}
+
 	}
 
 	if rep.Run != nil || len(rep.Coverage) > 0 {
@@ -928,6 +955,30 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+func printArchiveInventory(w io.Writer, inventory *gitstore.ArchiveInventory) {
+	fmt.Fprintln(w, "Offline archive inventory. Tracking refs are cached. Live remote freshness is unknown.")
+	if len(inventory.Archives) == 0 {
+		fmt.Fprintln(w, "No archive refs found.")
+	}
+	for _, entry := range inventory.Archives {
+		fmt.Fprintf(w, "\n%s %s (%s)\n", entry.Ref, entry.OID, entry.SyncState)
+		if entry.Origin != nil {
+			fmt.Fprintf(w, "  Origin: %s/%s %s (repo_id=%s, visibility=%s)\n",
+				entry.Origin.Provider, entry.Origin.Instance, entry.Origin.Slug,
+				entry.Origin.RepositoryID, entry.Origin.Visibility)
+			fmt.Fprintf(w, "  Latest run: %s (%s to %s)\n", entry.Run.Mode, entry.Run.Start, entry.Run.End)
+			for _, family := range archive.RequiredCoverageFamilies {
+				if coverage, ok := entry.Coverage[family]; ok {
+					fmt.Fprintln(w, formatCoverageLine(family, coverage))
+				}
+			}
+		}
+		for _, warning := range entry.Warnings {
+			fmt.Fprintf(w, "  Warning: %q\n", warning)
+		}
+	}
 }
 
 func cmdVerify(args []string, stdout, stderr io.Writer) int {

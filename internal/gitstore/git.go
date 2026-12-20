@@ -25,13 +25,15 @@ type OpenOptions struct {
 
 // Store wraps isolated Git plumbing operations for one source repository.
 type Store struct {
-	RepoDir    string
-	GitDir     string
-	CommonDir  string
-	IsBare     bool
-	GitBin     string
-	BaseEnv    []string
-	GitVersion string
+	RepoDir     string
+	GitDir      string
+	CommonDir   string
+	IsBare      bool
+	GitBin      string
+	BaseEnv     []string
+	GitVersion  string
+	directRefs  bool
+	noLazyFetch bool
 }
 
 // TreeBuildStats tracks incremental subtree reuse during tree construction.
@@ -79,13 +81,21 @@ func Open(ctx context.Context, repoDir string, opts OpenOptions) (*Store, error)
 		return nil, fmt.Errorf("git >= 2.36 required for safe plumbing semantics, got %s", verStr)
 	}
 
+	s := &Store{
+		GitBin: gitBin, GitVersion: verStr, BaseEnv: baseEnv,
+		directRefs:  major > 2 || minor >= 39,
+		noLazyFetch: major > 2 || minor >= 45,
+	}
+	if !s.noLazyFetch {
+		// Older Git can attempt a promisor fetch, so deny every transport.
+		s.BaseEnv = append(s.BaseEnv, "GIT_ALLOW_PROTOCOL=")
+	}
+
 	absRepo, err := filepath.Abs(repoDir)
 	if err != nil {
 		return nil, err
 	}
-	out, err := runCmd(ctx, gitBin, baseEnv, "", nil,
-		"--no-replace-objects", "--no-lazy-fetch",
-		"-C", absRepo,
+	out, err := s.runInRepo(ctx, "-C", absRepo,
 		"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--is-bare-repository")
 	if err != nil {
 		return nil, fmt.Errorf("discover git repository at %s: %w", absRepo, err)
@@ -94,24 +104,27 @@ func Open(ctx context.Context, repoDir string, opts OpenOptions) (*Store, error)
 	if len(lines) != 3 {
 		return nil, fmt.Errorf("unexpected rev-parse output (%d lines)", len(lines))
 	}
-	return &Store{
-		RepoDir:    absRepo,
-		GitDir:     strings.TrimRight(lines[0], "\r"),
-		CommonDir:  strings.TrimRight(lines[1], "\r"),
-		IsBare:     strings.TrimRight(lines[2], "\r") == "true",
-		GitBin:     gitBin,
-		BaseEnv:    baseEnv,
-		GitVersion: verStr,
-	}, nil
+	s.RepoDir = absRepo
+	s.GitDir = strings.TrimRight(lines[0], "\r")
+	s.CommonDir = strings.TrimRight(lines[1], "\r")
+	s.IsBare = strings.TrimRight(lines[2], "\r") == "true"
+	return s, nil
+}
+
+func (s *Store) gitPrefix(args ...string) []string {
+	prefix := []string{"--no-replace-objects"}
+	if s.noLazyFetch {
+		prefix = append(prefix, "--no-lazy-fetch")
+	}
+	return append(prefix, args...)
 }
 
 func (s *Store) gitArgs(args ...string) []string {
-	prefix := []string{
-		"--no-replace-objects",
-		"--no-lazy-fetch",
-		"--git-dir=" + s.CommonDir,
-	}
-	return append(prefix, args...)
+	return append(s.gitPrefix("--git-dir="+s.CommonDir), args...)
+}
+
+func (s *Store) runInRepo(ctx context.Context, args ...string) ([]byte, error) {
+	return runCmd(ctx, s.GitBin, s.BaseEnv, "", nil, s.gitPrefix(args...)...)
 }
 
 func (s *Store) run(ctx context.Context, env []string, stdin io.Reader, args ...string) ([]byte, error) {
@@ -122,8 +135,7 @@ func (s *Store) run(ctx context.Context, env []string, stdin io.Reader, args ...
 }
 
 func (s *Store) runWithWorktree(ctx context.Context, gitDir string, args ...string) ([]byte, error) {
-	full := append([]string{"--no-replace-objects", "--no-lazy-fetch", "--git-dir=" + gitDir}, args...)
-	return runCmd(ctx, s.GitBin, s.BaseEnv, "", nil, full...)
+	return s.runInRepo(ctx, append([]string{"--git-dir=" + gitDir}, args...)...)
 }
 
 type cmdError struct {
@@ -172,7 +184,7 @@ func (s *Store) ResolveRefStrict(ctx context.Context, ref string) (oid string, e
 		return "", false, nil
 	}
 	for _, line := range strings.Split(trimmed, "\n") {
-		name, val, ok := strings.Cut(line, "\t")
+		name, val, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t")
 		if ok && name == ref {
 			return val, true, nil
 		}
@@ -180,17 +192,76 @@ func (s *Store) ResolveRefStrict(ctx context.Context, ref string) (oid string, e
 	return "", false, nil
 }
 
-// IsSymbolicRef reports whether ref is a symbolic ref without dereferencing it.
+// IsSymbolicRef reports whether ref is symbolic and returns its resolved target.
 func (s *Store) IsSymbolicRef(ctx context.Context, ref string) (bool, string, error) {
-	out, err := s.run(ctx, nil, nil, "symbolic-ref", "-q", ref)
+	return s.symbolicRef(ctx, ref, false)
+}
+
+// directSymbolicRef also detects symbolic refs Git cannot resolve recursively.
+func (s *Store) directSymbolicRef(ctx context.Context, ref string) (bool, string, error) {
+	return s.symbolicRef(ctx, ref, true)
+}
+
+func (s *Store) symbolicRef(ctx context.Context, ref string, direct bool) (bool, string, error) {
+	args := []string{"symbolic-ref", "-q"}
+	if direct && s.directRefs {
+		args = append(args, "--no-recurse")
+	}
+	out, err := s.run(ctx, nil, nil, append(args, "--", ref)...)
 	if err != nil {
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return false, "", nil
+		if errors.As(err, &exitErr) {
+			switch exitErr.ExitCode() {
+			case 1:
+				return false, "", nil
+			case 128:
+				if direct && !s.directRefs {
+					if target := s.legacySymbolicTarget(ctx, ref); target != "" {
+						return true, target, nil
+					}
+				}
+			}
 		}
 		return false, "", err
 	}
 	return true, strings.TrimSpace(string(out)), nil
+}
+
+func (s *Store) legacySymbolicTarget(ctx context.Context, ref string) string {
+	// Git before 2.39 only stores symbolic refs in the files backend.
+	rel := filepath.FromSlash(ref)
+	if !strings.HasPrefix(ref, "refs/") || !filepath.IsLocal(rel) {
+		return ""
+	}
+	if _, err := s.run(ctx, nil, nil, "check-ref-format", ref); err != nil {
+		return ""
+	}
+	name := filepath.Join(s.CommonDir, rel)
+	info, err := os.Lstat(name)
+	if err != nil {
+		return ""
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(name)
+		if err == nil && strings.HasPrefix(target, "refs/") {
+			return target
+		}
+		return ""
+	}
+	if !info.Mode().IsRegular() {
+		return ""
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	line, _ := bufio.NewReader(file).ReadSlice('\n')
+	target, ok := strings.CutPrefix(string(line), "ref:")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(target)
 }
 
 // RemoteURL returns the single configured fetch URL for remote without contacting the network.

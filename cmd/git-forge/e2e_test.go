@@ -443,6 +443,28 @@ func TestE2EPortabilityCloneContinuationAndIncidentRehearsal(t *testing.T) {
 	if code, out, errOut := invoke("status", "--repo-dir", cloneDir); code != 0 || !strings.Contains(out, "remote_only") {
 		t.Fatalf("clone status failed: code=%d stdout=%s stderr=%s", code, out, errOut)
 	}
+	const trackingRef = "refs/remotes/origin/forge-history"
+	code, out, errOut := invoke("status", "--repo-dir", cloneDir, "--json")
+	var status gitstore.StatusReport
+	if err := json.Unmarshal([]byte(out), &status); code != 0 || err != nil ||
+		status.TargetRef != trackingRef || status.HasLocal || status.SyncState != "remote_only" ||
+		len(status.RemoteArchives) != 1 || status.RemoteArchives[0].OID != rootTip {
+		t.Fatalf("single archive JSON: code=%d decode=%v stdout=%s stderr=%s", code, err, out, errOut)
+	}
+	code, out, errOut = invoke("status", "--repo-dir", cloneDir, "--all", "--json")
+	var inventory gitstore.ArchiveInventory
+	if err := json.Unmarshal([]byte(out), &inventory); code != 0 || err != nil ||
+		inventory.RemoteFreshness != "unknown" || len(inventory.Archives) != 1 ||
+		inventory.Archives[0].Ref != trackingRef || inventory.Archives[0].OID != rootTip {
+		t.Fatalf("clone inventory: code=%d decode=%v stdout=%s stderr=%s", code, err, out, errOut)
+	}
+	if code, out, errOut := invoke("status", "--repo-dir", cloneDir, "--all"); code != 0 ||
+		!strings.Contains(out, trackingRef+" "+rootTip) || !strings.Contains(out, "Live remote freshness is unknown.") {
+		t.Fatalf("clone inventory text: code=%d stdout=%s stderr=%s", code, out, errOut)
+	}
+	if code, _, _ := invoke("status", "--repo-dir", cloneDir, "--all", "--ref", trackingRef); code != 2 {
+		t.Fatalf("expected conflicting status flags to exit 2, got %d", code)
+	}
 	if code, out, errOut := invoke("verify", "--repo-dir", cloneDir); code != 0 || !strings.Contains(out, "Integrity: PASS") {
 		t.Fatalf("clone verify failed: code=%d stdout=%s stderr=%s", code, out, errOut)
 	}

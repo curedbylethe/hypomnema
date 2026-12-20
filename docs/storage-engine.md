@@ -16,7 +16,7 @@ This document describes how Hypomnema stores, updates, verifies, and inspects `r
 - Fails closed before repository discovery if any of these inherited variables is set: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`, `GIT_QUARANTINE_PATH`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE`, `GIT_REPLACE_REF_BASE`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_TEMPLATE_DIR`.
 - `GIT_EXEC_PATH` is allowed only when it matches the clean installed `git --exec-path` (supports `git forge` subcommand dispatch while rejecting redirects).
 - Child processes receive an allowlisted environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TZ`, `SYSTEMROOT`, plus Windows essentials `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `TEMP`, `TMP`, `COMSPEC`, `WINDIR`). Env key checks are case-insensitive on Windows. All `GIT_*` overrides and tokens such as `GITHUB_TOKEN` are stripped.
-- All archive operations pass `--no-replace-objects --no-lazy-fetch --git-dir=<CommonDir>`. Output lines trim `\r\n`, and `hash-object --stdin-paths` paths are normalized with forward slashes for cross-platform compatibility.
+- Archive plumbing passes `--no-replace-objects --git-dir=<CommonDir>`. Git 2.45 and later also receive `--no-lazy-fetch`. On older Git, an empty child `GIT_ALLOW_PROTOCOL` blocks all Git transports, including fetches triggered by missing objects and Git transports invoked by hooks. Output lines trim `\r\n`, and `hash-object --stdin-paths` paths are normalized with forward slashes for cross-platform compatibility.
 - Archive commits and reflog entries use explicit archive identity (`Hypomnema Archive <hypomnema-archive@localhost>`) and respect repository signing policy (never passing `--no-gpg-sign`).
 
 ## Branch ownership and origin guards
@@ -54,6 +54,14 @@ Before writing, `Publish` verifies:
 7. On lost commit acknowledgment or cancellation around the commit check, re-read `refs/heads/forge-history` using `context.WithoutCancel` with a short timeout. Return an explicit committed/verified-unchanged/unverified outcome and treat the write as succeeded only if the ref points to the candidate commit or a descendant; report the committed tip when cancellation races with an applied update.
 8. Both filesystem hooks and named config `reference-transaction` hooks (Git 2.54+) are respected. Stale `.lock` files are never deleted automatically.
 
+## Offline archive status
+
+`git forge status --ref <full-ref>` reads the selected tip. For branch and tracking refs, it compares copies with the same branch name and the same provider, instance, and repository ID. A malformed peer makes the comparison unknown. A readable ref with a different identity is reported as a warning and excluded from the comparison. Run `git forge status` without a ref to see push risks for the default archive branch and its cached tracking copies. Bare status also validates manifest metadata.
+
+`git forge status --all` lists `forge-history` and `forge-history-<name>` under `refs/heads/` and `refs/remotes/<remote>/`. Each row shows the full ref and OID, local and cached tracking state, and the identity, visibility, run window, and coverage at that tip. Unreadable or symbolic candidates appear with warnings. Git can omit dangling symbolic refs from enumeration. Inventory probes the default branch and peers of discovered histories at configured remotes. Use `--ref` to check a specific ref that is absent from the inventory. Exact ref checks reject cyclic symbolic refs. On Git 2.36–2.38, a failed recursive lookup can use the validated loose ref to identify a cycle. Use `--all --json` for the inventory object. Single-archive JSON retains its existing fields.
+
+Both commands read local Git data. Tracking tips may be stale. The last capture window measures archive freshness at the selected tip. Live remote freshness is unknown. Use `git forge verify --ref <full-ref>` for archive integrity checks.
+
 ## Offline verification
 
 `Verify` separates **Integrity** from **Coverage / Completeness**:
@@ -73,7 +81,7 @@ Before writing, `Publish` verifies:
 - multiple push URLs or push URLs rewritten via `pushurl`, `insteadOf`, or `pushInsteadOf` (credentials redacted)
 - existing `refs/remotes/<name>/forge-history` refs
 
-`Status` and `Verify` report integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). When multiple remote-tracking archives diverge without a local branch, both report `sync_state: "remotes_diverged"` without error or integrity failure so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
+`Verify` reports integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). `Status` reports freshness and coverage from the manifest. When multiple remote-tracking archives diverge without a local branch, both report `sync_state: "remotes_diverged"` without error or integrity failure so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
 
 To share the archive deliberately after reviewing the destination owner, visibility, and full archive history:
 
