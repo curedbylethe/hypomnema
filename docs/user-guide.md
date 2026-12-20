@@ -361,11 +361,11 @@ Review the complete reachable history of every branch, including edited-away con
 
 The examples use the default and replacement archive branches. Substitute the exact refs from your inventory. If you hold only tracking refs, use the verified tracking ref as the source of the push or fetch and explicitly map it to the intended destination branch.
 
-**Full clone from an approved Git destination.** After transferring the source branches, push the reviewed archive branches separately, then make a fresh full clone.
+**Full clone from an approved Git destination.** After transferring the source branches, push the reviewed archive branches separately, then make a fresh full clone. Use `--no-follow-tags` to exclude annotated tags that Git can otherwise follow from those branches.
 
 ```sh
 git remote get-url --push --all destination
-git push destination \
+git push --no-follow-tags destination \
   refs/heads/forge-history:refs/heads/forge-history \
   refs/heads/forge-history-replacement:refs/heads/forge-history-replacement
 git clone <destination-url> recovery-clone

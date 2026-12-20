@@ -818,11 +818,16 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 	scratch := t.TempDir()
 	destination := filepath.Join(scratch, "destination.git")
 	git(scratch, "init", "--bare", "-b", "main", destination)
-	git(dir, "push", destination, "refs/heads/main:refs/heads/main", archive.ArchiveRef+":"+archive.ArchiveRef)
+	git(dir, "tag", "-a", "archive-review", "-m", "Unshared archive review", archive.ArchiveRef)
+	git(dir, "config", "push.followTags", "true")
+	git(dir, "push", "--no-follow-tags", destination, "refs/heads/main:refs/heads/main", archive.ArchiveRef+":"+archive.ArchiveRef)
 	incomplete := filepath.Join(scratch, "incomplete")
 	git(scratch, "clone", "--no-local", destination, incomplete)
 
-	git(dir, "push", destination, namedRef+":"+namedRef)
+	git(dir, "push", "--no-follow-tags", destination, namedRef+":"+namedRef)
+	if tags := git(destination, "tag", "--list"); tags != "" {
+		t.Fatalf("explicit archive transfer published tags: %s", tags)
+	}
 	full := filepath.Join(scratch, "full")
 	git(scratch, "clone", "--no-local", destination, full)
 	if err := os.Rename(destination, filepath.Join(scratch, "offline.git")); err != nil {
