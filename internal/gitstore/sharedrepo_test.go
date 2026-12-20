@@ -419,3 +419,27 @@ func TestSharedRepositoryStatePinsLocalRefPresenceAndOID(t *testing.T) {
 		t.Fatalf("state must pin local ref OID: before=%+v after=%+v", report, moved)
 	}
 }
+
+func TestSharedRepositoryMarkerRequiresGitRecognizedTarget(t *testing.T) {
+	ctx := context.Background()
+	repoDir, env := initSourceRepo(t)
+	st, err := Open(ctx, repoDir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "not-a-git-dir")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJujutsuTarget(t, repoDir, target)
+	report, err := st.AssessSharedRepository(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Exposure != "unknown" || !report.RequiresAcknowledgment || len(report.Markers) != 1 || report.Markers[0].Kind != "ambiguous" {
+		t.Fatalf("unrecognized marker target must be ambiguous: %+v", report)
+	}
+	if _, err := st.CheckSharedRepository(ctx, st.ArchiveRef(), "", ""); !errors.Is(err, ErrSharedRepositoryNotAcknowledged) {
+		t.Fatalf("ambiguous marker must require acknowledgment, got %v", err)
+	}
+}
