@@ -75,6 +75,8 @@ Required coverage keys: `issues`, `pulls`, `issue_comments`, `reviews`, `review_
 - **Partial review coverage limitation:** Incremental runs that scan only affected PR reviews add `partial_review_coverage_since_last_full` to `limitations` until the next full reconciliation.
 - **Provider comment count discrepancy:** When a parent's refreshed REST `comments` count exceeds collected comments and both non-capped `/issues/{N}/comments` and `/issues/{N}/timeline` corroborate no missing `"commented"` event ID, `provider_comment_count_discrepancy` is recorded in `limitations` until a clean full reconciliation of `issue_comments`.
 
+Offline inventory uses the provider, instance, and repository ID in each tip's manifest. Two archives can have the same slug and refer to different repositories. Visibility, run, and coverage describe the observations recorded at that tip. The inventory is a CLI report outside the v1 tree.
+
 ## Relational validation
 
 `Snapshot.Validate()` enforces:

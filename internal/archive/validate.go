@@ -158,7 +158,7 @@ func validateGitRef(ref GitRef, field string) error {
 
 // Validate enforces all structural, coverage, uniqueness, relational, and artifact invariants.
 func (s *Snapshot) Validate() error {
-	if err := validateManifest(&s.Manifest); err != nil {
+	if err := ValidateManifest(&s.Manifest); err != nil {
 		return err
 	}
 
@@ -608,7 +608,8 @@ func (s *Snapshot) Validate() error {
 	return nil
 }
 
-func validateManifest(m *Manifest) error {
+// ValidateManifest checks manifest metadata independently of the records.
+func ValidateManifest(m *Manifest) error {
 	if err := checkVersion(m.FormatVersion, "manifest"); err != nil {
 		return err
 	}

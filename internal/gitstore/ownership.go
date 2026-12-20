@@ -150,6 +150,10 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 // VerifyAncestryChain checks that tipOID is a valid single-parent linear archive chain whose
 // orphan root has 0 parents, contains manifest.json, and shares no ancestry with source HEAD.
 func (s *Store) VerifyAncestryChain(ctx context.Context, tipOID string) (rootOID string, commitCount int, err error) {
+	return s.verifyAncestryChain(ctx, tipOID, false)
+}
+
+func (s *Store) verifyAncestryChain(ctx context.Context, tipOID string, allowNamedHead bool) (rootOID string, commitCount int, err error) {
 	out, err := s.run(ctx, nil, nil, "rev-list", "--parents", tipOID)
 	if err != nil {
 		return "", 0, classifyMissingOrError(err)
@@ -189,8 +193,12 @@ func (s *Store) VerifyAncestryChain(ctx context.Context, tipOID string) (rootOID
 	// Ensure archive history does not share ancestry with source HEAD (if HEAD resolves to a commit
 	// and is not itself the archive branch, which allows read-only Verify on archive-only checkouts).
 	headIsArchive := false
-	if sym, target, symErr := s.IsSymbolicRef(ctx, "HEAD"); symErr == nil && sym && target == archive.ArchiveRef {
-		headIsArchive = true
+	if sym, target, symErr := s.IsSymbolicRef(ctx, "HEAD"); symErr == nil && sym {
+		headIsArchive = target == archive.ArchiveRef
+		if allowNamedHead && !headIsArchive && isArchiveStatusBranch(archiveStatusBranch(target)) {
+			m, err := s.ReadManifest(ctx, "HEAD")
+			headIsArchive = err == nil && archive.ValidateManifest(m) == nil
+		}
 	}
 	if !headIsArchive {
 		if headOID, err := s.resolveCommitOID(ctx, "HEAD"); err == nil && headOID != "" {

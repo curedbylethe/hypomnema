@@ -12,18 +12,19 @@ import (
 
 // StatusReport reports offline archive state, coverage, unconfirmed records, hooks, and push risks.
 type StatusReport struct {
-	RepoDir        string                        `json:"repo_dir"`
-	CommonDir      string                        `json:"common_dir"`
-	TargetRef      string                        `json:"target_ref"`
-	LocalTip       string                        `json:"local_tip,omitempty"`
-	HasLocal       bool                          `json:"has_local"`
-	RemoteArchives []RemoteArchiveCandidate      `json:"remote_archives,omitempty"`
-	SyncState      string                        `json:"sync_state"`
-	Origin         *archive.Origin                   `json:"origin,omitempty"`
-	FormatVersion  int                               `json:"format_version,omitempty"`
-	APIVersion     string                            `json:"api_version,omitempty"`
-	Access         *archive.AccessContext            `json:"access,omitempty"`
-	Run            *archive.RunWindow                `json:"run,omitempty"`
+	RepoDir             string                            `json:"repo_dir"`
+	CommonDir           string                            `json:"common_dir"`
+	TargetRef           string                            `json:"target_ref"`
+	LocalTip            string                            `json:"local_tip,omitempty"`
+	HasLocal            bool                              `json:"has_local"`
+	RemoteArchives      []RemoteArchiveCandidate          `json:"remote_archives,omitempty"`
+	SyncState           string                            `json:"sync_state"`
+	Warnings            []string                          `json:"warnings,omitempty"`
+	Origin              *archive.Origin                   `json:"origin,omitempty"`
+	FormatVersion       int                               `json:"format_version,omitempty"`
+	APIVersion          string                            `json:"api_version,omitempty"`
+	Access              *archive.AccessContext            `json:"access,omitempty"`
+	Run                 *archive.RunWindow                `json:"run,omitempty"`
 	Coverage            map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
 	ExcludedFamilies    map[string]string                 `json:"excluded_families,omitempty"`
 	Unconfirmed         []archive.UnconfirmedRecord       `json:"unconfirmed,omitempty"`
@@ -135,8 +136,12 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 		CommonDir:   s.CommonDir,
 		TargetRef:   archive.ArchiveRef,
 		ActiveHooks: s.DetectReferenceTransactionHooks(ctx),
-		PushRisks:   s.InspectPushRisks(ctx),
 	}
+
+	if refOverride != "" {
+		return rep, s.statusExplicit(ctx, rep, refOverride)
+	}
+	rep.PushRisks = s.InspectPushRisks(ctx)
 
 	if isSym, target, symErr := s.IsSymbolicRef(ctx, archive.ArchiveRef); symErr != nil {
 		return rep, symErr
@@ -156,44 +161,13 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	}
 	rep.RemoteArchives = remotes
 
-	switch {
-	case hasLocal && len(remotes) == 0:
-		rep.SyncState = "local_only"
-	case !hasLocal && len(remotes) == 1:
-		rep.SyncState = "remote_only"
-	case !hasLocal && len(remotes) > 1:
-		rep.SyncState = "multiple_remotes"
-	case !hasLocal:
-		rep.SyncState = "uninitialized"
-	default:
-		rep.SyncState = "in_sync"
-		for _, rc := range remotes {
-			if rc.OID == localTip {
-				continue
-			}
-			localAnc, err := s.IsAncestor(ctx, localTip, rc.OID)
-			if err != nil {
-				return rep, err
-			}
-			remoteAnc, err := s.IsAncestor(ctx, rc.OID, localTip)
-			if err != nil {
-				return rep, err
-			}
-			if localAnc {
-				rep.SyncState = "local_behind"
-				break
-			}
-			if !remoteAnc {
-				rep.SyncState = "diverged"
-				break
-			}
-			rep.SyncState = "local_ahead"
-		}
+	if err := s.setSyncState(ctx, rep); err != nil {
+		return rep, err
 	}
 
-	ref, oid, err := s.SelectArchiveRef(ctx, refOverride)
+	ref, oid, err := s.SelectArchiveRef(ctx, "")
 	if err != nil {
-		if refOverride == "" && !hasLocal && len(remotes) > 1 && errors.Is(err, ErrDivergedHistory) {
+		if !hasLocal && len(remotes) > 1 && errors.Is(err, ErrDivergedHistory) {
 			rep.SyncState = "remotes_diverged"
 			return rep, nil
 		}
@@ -208,6 +182,11 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	if err != nil {
 		return rep, err
 	}
+	rep.setManifest(m)
+	return rep, nil
+}
+
+func (rep *StatusReport) setManifest(m *archive.Manifest) {
 	rep.Origin = &m.Origin
 	rep.FormatVersion = m.FormatVersion
 	rep.APIVersion = m.APIVersion
@@ -217,7 +196,6 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	rep.Unconfirmed = m.Unconfirmed
 	rep.ExcludedFamilies, rep.UnconfirmedByReason = summarizeCoverageMeta(m.Coverage, m.Unconfirmed)
 	rep.Limitations = m.Limitations
-	return rep, nil
 }
 
 // Verify runs offline integrity checks against the selected archive ref and reports

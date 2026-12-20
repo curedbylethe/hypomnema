@@ -54,6 +54,14 @@ Before writing, `Publish` verifies:
 7. On lost commit acknowledgment or cancellation around the commit check, re-read `refs/heads/forge-history` using `context.WithoutCancel` with a short timeout. Return an explicit committed/verified-unchanged/unverified outcome and treat the write as succeeded only if the ref points to the candidate commit or a descendant; report the committed tip when cancellation races with an applied update.
 8. Both filesystem hooks and named config `reference-transaction` hooks (Git 2.54+) are respected. Stale `.lock` files are never deleted automatically.
 
+## Offline archive status
+
+`git forge status --ref <full-ref>` reads the selected tip. For branch and tracking refs, it compares copies with the same branch name and the same provider, instance, and repository ID. A malformed peer makes the comparison unknown. A readable ref with a different identity is reported as a warning and excluded from the comparison. Run `git forge status` without a ref to see push risks for the default archive branch.
+
+`git forge status --all` lists `forge-history` and `forge-history-<name>` under `refs/heads/` and `refs/remotes/<remote>/`. Each row shows the full ref and OID, local and cached tracking state, and the identity, visibility, run window, and coverage at that tip. Unreadable or symbolic candidates appear with warnings. Use `--all --json` for the inventory object. Single-archive JSON retains its existing fields.
+
+Both commands read local Git data. Tracking tips may be stale. The last capture window measures archive freshness at the selected tip. Live remote freshness is unknown. Use `git forge verify --ref <full-ref>` for archive integrity checks.
+
 ## Offline verification
 
 `Verify` separates **Integrity** from **Coverage / Completeness**:
@@ -73,7 +81,7 @@ Before writing, `Publish` verifies:
 - multiple push URLs or push URLs rewritten via `pushurl`, `insteadOf`, or `pushInsteadOf` (credentials redacted)
 - existing `refs/remotes/<name>/forge-history` refs
 
-`Status` and `Verify` report integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). When multiple remote-tracking archives diverge without a local branch, both report `sync_state: "remotes_diverged"` without error or integrity failure so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
+`Verify` reports integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). `Status` reports freshness and coverage from the manifest. When multiple remote-tracking archives diverge without a local branch, both report `sync_state: "remotes_diverged"` without error or integrity failure so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
 
 To share the archive deliberately after reviewing the destination owner, visibility, and full archive history:
 
