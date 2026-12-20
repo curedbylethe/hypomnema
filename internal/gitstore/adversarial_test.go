@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/curedbylethe/hypomnema/internal/archive"
 )
@@ -51,13 +52,13 @@ func TestOrphanCommitsAndStrictSourceInvariance(t *testing.T) {
 
 	gitDir := filepath.Join(repoDir, ".git")
 	before := map[string]string{
-		"HEAD":        fileHash(t, filepath.Join(gitDir, "HEAD")),
-		"main":        runGitTest(t, repoDir, env, "rev-parse", "refs/heads/main"),
-		"feature":     runGitTest(t, repoDir, env, "rev-parse", "refs/heads/feature"),
-		"index":       fileHash(t, filepath.Join(gitDir, "index")),
-		"config":      fileHash(t, filepath.Join(gitDir, "config")),
-		"app.txt":     fileHash(t, filepath.Join(repoDir, "app.txt")),
-		"untracked":   fileHash(t, filepath.Join(repoDir, "untracked.txt")),
+		"HEAD":      fileHash(t, filepath.Join(gitDir, "HEAD")),
+		"main":      runGitTest(t, repoDir, env, "rev-parse", "refs/heads/main"),
+		"feature":   runGitTest(t, repoDir, env, "rev-parse", "refs/heads/feature"),
+		"index":     fileHash(t, filepath.Join(gitDir, "index")),
+		"config":    fileHash(t, filepath.Join(gitDir, "config")),
+		"app.txt":   fileHash(t, filepath.Join(repoDir, "app.txt")),
+		"untracked": fileHash(t, filepath.Join(repoDir, "untracked.txt")),
 	}
 
 	st, err := Open(ctx, repoDir, OpenOptions{Env: env})
@@ -256,6 +257,101 @@ func TestPreparedTransactionInterruptions(t *testing.T) {
 		}
 		if _, statErr := os.Stat(lockPath); statErr != nil {
 			t.Fatalf("lock file was unexpectedly removed: %v", statErr)
+		}
+	})
+}
+
+func TestPublishCancellationReportsOutcome(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("cancel while prepared leaves ref unchanged", func(t *testing.T) {
+		repoDir, env := initSourceRepo(t)
+		st, err := Open(ctx, repoDir, OpenOptions{Env: env})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res1, err := st.Publish(ctx, loadFixture(t, "v1_baseline"), PublishOptions{AcknowledgeDisclosure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inc := loadFixture(t, "v1_incremental")
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		_, err = st.Publish(cancelCtx, inc, PublishOptions{
+			AfterPrepareHook: func(context.Context, *exec.Cmd, io.WriteCloser) error {
+				cancel()
+				return cancelCtx.Err()
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		var pe *PublishError
+		if !errors.As(err, &pe) || pe.Committed || !pe.VerifiedUnchanged {
+			t.Fatalf("expected verified-unmodified outcome, got %#v (err=%v)", pe, err)
+		}
+		if got := runGitTest(t, repoDir, env, "rev-parse", archive.ArchiveRef); got != res1.TipOID {
+			t.Fatalf("old tip not preserved: %s != %s", got, res1.TipOID)
+		}
+	})
+
+	t.Run("cancel after commit applied reports committed tip", func(t *testing.T) {
+		repoDir, env := initSourceRepo(t)
+		st, err := Open(ctx, repoDir, OpenOptions{Env: env})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Publish(ctx, loadFixture(t, "v1_baseline"), PublishOptions{AcknowledgeDisclosure: true}); err != nil {
+			t.Fatal(err)
+		}
+		inc := loadFixture(t, "v1_incremental")
+		marker := filepath.Join(t.TempDir(), "committed")
+		hookDir := filepath.Join(repoDir, ".git", "hooks")
+		if err := os.MkdirAll(hookDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		hookPath := filepath.Join(hookDir, "reference-transaction")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"committed\" ]; then\n  : > %q\n  exec >/dev/null 2>&1\n  sleep 2\nfi\nexit 0\n", marker)
+		if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		canceled := make(chan struct{})
+		go func() {
+			defer close(canceled)
+			for {
+				if _, statErr := os.Stat(marker); statErr == nil {
+					cancel()
+					return
+				}
+				select {
+				case <-cancelCtx.Done():
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+		}()
+
+		res, err := st.Publish(cancelCtx, inc, PublishOptions{})
+		select {
+		case <-canceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("never observed committed reference-transaction hook")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		var pe *PublishError
+		if !errors.As(err, &pe) || !pe.Committed || pe.VerifiedUnchanged || pe.TipOID == "" {
+			t.Fatalf("expected committed outcome with tip, got %#v (err=%v)", pe, err)
+		}
+		if res.TipOID != pe.TipOID || !res.Changed {
+			t.Fatalf("publish result does not report committed tip: %+v vs %s", res, pe.TipOID)
+		}
+		if got := runGitTest(t, repoDir, env, "rev-parse", archive.ArchiveRef); got != pe.TipOID {
+			t.Fatalf("archive ref %s != committed tip %s", got, pe.TipOID)
 		}
 	})
 }

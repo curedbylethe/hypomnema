@@ -382,9 +382,19 @@ func actionableHint(err error, accessClass string) string {
 
 func emitCLIError(stderr io.Writer, cmd string, err error, tok, accessClass string) int {
 	if errors.Is(err, context.Canceled) {
-		if cmd == "archive" || cmd == "sync" {
-			fmt.Fprintf(stderr, "%s canceled; refs/heads/forge-history and checkpoints were not modified\n", cmd)
-		} else {
+		var pe *gitstore.PublishError
+		hasPublishOutcome := errors.As(err, &pe)
+		switch {
+		case cmd == "archive" || cmd == "sync" || cmd == "snapshot import":
+			switch {
+			case hasPublishOutcome && pe.Committed:
+				fmt.Fprintf(stderr, "%s canceled; archive ref was updated to %s\n", cmd, pe.TipOID)
+			case hasPublishOutcome && !pe.VerifiedUnchanged:
+				fmt.Fprintf(stderr, "%s canceled; archive ref state is unverified; run 'git forge status'\n", cmd)
+			default:
+				fmt.Fprintf(stderr, "%s canceled; refs/heads/forge-history and checkpoints were not modified\n", cmd)
+			}
+		default:
 			fmt.Fprintf(stderr, "%s canceled\n", cmd)
 		}
 		return 130

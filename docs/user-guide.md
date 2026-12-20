@@ -118,7 +118,7 @@ The first local write requires `--acknowledge-disclosure`. If omitted, Hypomnema
 
 - Progress lines print on `stderr` for each family (`repo`, `labels`, `milestones`, `issues`, `pulls`, `issue_comments`, `review_comments`, `catch_up`, `reviews`, `reconcile`, `gitstore`).
 - Pass `--quiet` to suppress progress, or `--json` for machine-readable output on `stdout`.
-- Interrupting with `Ctrl-C` (`SIGINT`) or `SIGTERM` cancels safely with exit code `130`. Because network collection happens outside Git locks and publication uses one conditional `update-ref` transaction, previously valid archive tips and checkpoints remain untouched.
+- Interrupting with `Ctrl-C` (`SIGINT`) or `SIGTERM` cancels with exit code `130`. Publication uses one conditional `update-ref` transaction: cancellation before the commit leaves archive tips and checkpoints untouched, while cancellation during the transaction re-checks the archive ref with a short timeout and reports whether it was updated, verified unchanged, or unverified.
 
 ---
 
