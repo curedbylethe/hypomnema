@@ -316,12 +316,9 @@ func (s *Store) gitCommonDir(ctx context.Context, dir string) (string, bool) {
 }
 
 func samePath(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	ra, errA := filepath.EvalSymlinks(a)
-	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && filepath.Clean(ra) == filepath.Clean(rb)
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 func sharedRepositoryState(rep *SharedRepositoryReport) (string, error) {

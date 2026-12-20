@@ -443,3 +443,24 @@ func TestSharedRepositoryMarkerRequiresGitRecognizedTarget(t *testing.T) {
 		t.Fatalf("ambiguous marker must require acknowledgment, got %v", err)
 	}
 }
+
+func TestSharedRepositoryMarkerDetectsCaseAliasedGitDirectory(t *testing.T) {
+	ctx := context.Background()
+	repoDir, env := initSourceRepo(t)
+	st, err := Open(ctx, repoDir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(repoDir, ".GIT")
+	if _, err := os.Stat(alias); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	writeJujutsuTarget(t, repoDir, "../../../.GIT")
+	report, err := st.AssessSharedRepository(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Exposure != "shared" || !report.RequiresAcknowledgment || len(report.Markers) != 1 || report.Markers[0].Kind != "shared" {
+		t.Fatalf("case-aliased Git directory must be shared: %+v", report)
+	}
+}
