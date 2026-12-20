@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/curedbylethe/hypomnema/internal/github"
 	"github.com/curedbylethe/hypomnema/internal/gitstore"
 )
 
@@ -568,6 +569,19 @@ func TestEmitCLIErrorCancellationOutcomes(t *testing.T) {
 		var buf bytes.Buffer
 		if code := emitCLIError(&buf, tc.cmd, tc.err, "", ""); code != 130 || !strings.Contains(buf.String(), tc.want) {
 			t.Errorf("%s: code=%d stderr=%q, want %q", tc.cmd, code, buf.String(), tc.want)
+		}
+	}
+}
+
+func TestActionableHintsForCommonSentinels(t *testing.T) {
+	for _, err := range []error{
+		gitstore.ErrSymbolicRef,
+		gitstore.ErrInvalidArchive,
+		gitstore.ErrMissingObjects,
+		github.ErrNotFound,
+	} {
+		if hint := actionableHint(err, ""); hint == "" {
+			t.Errorf("missing actionable hint for %v", err)
 		}
 	}
 }
