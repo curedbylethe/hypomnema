@@ -44,6 +44,13 @@ var releaseTargets = []target{
 var docFiles = []string{
 	"README.md",
 	"CHANGELOG.md",
+	"LICENSE",
+	"NOTICE",
+	"docs/archive-contract.md",
+	"docs/decisions.md",
+	"docs/github-sync.md",
+	"docs/releasing.md",
+	"docs/storage-engine.md",
 	"docs/user-guide.md",
 }
 

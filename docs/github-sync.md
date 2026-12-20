@@ -1,6 +1,6 @@
-# GitHub Collector and Incremental Sync (M2 / M3)
+# GitHub collector and sync
 
-This document describes how Hypomnema collects GitHub.com REST metadata into `refs/heads/forge-history` (M2) and keeps it synchronized with honest coverage and safe retention (M3).
+Hypomnema collects data through the GitHub.com REST API and records what each scan covered. This guide explains how the collector handles changes and retains previously archived records.
 
 ## Source binding and authentication
 
@@ -10,7 +10,7 @@ This document describes how Hypomnema collects GitHub.com REST metadata into `re
 - When `--repo` differs from `origin` (and is not an alias recorded in the manifest), collection stops unless `--allow-source-mismatch` is passed. Origin lookup or parsing failures such as multiple fetch URLs also stop unless `--allow-source-mismatch` is passed; an absent `origin` still permits explicit `--repo` selection.
 - Read-only tokens load from `--token-file`, else `HYPOMNEMA_GITHUB_TOKEN`, `GITHUB_TOKEN`, or `GH_TOKEN`. Missing credentials use anonymous access. Tokens are scrubbed from diagnostics, never sent to Git subprocesses, and never forwarded on redirects (`CheckRedirect` returns `http.ErrUseLastResponse`).
 
-## Record collection (M2)
+## Record collection
 
 Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight and postflight `GET /repos/{owner}/{repo}` checks around full enumeration:
 
@@ -35,7 +35,7 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
 - `ClientOptions.MaxResponseBodyLen` configures the defensive response size cap (default `64 MiB`), which aborts without retry when exceeded.
 - Emits redacted per-phase progress events (`repo`, `labels`, `milestones`, `issues`, `pulls`, `issue_comments`, `review_comments`, `catch_up`, `reviews`, `reconcile`) on `stderr` unless `--quiet` or `--json` is set.
 
-## Incremental sync and full reconciliation (M3)
+## Incremental sync and full reconciliation
 
 - **Independent checkpoints:** Each family tracks its own `mode`, `from`, `checkpoint`, `last_full`, `pages`, `seen`, `stored`, and `recovered_gaps`. Incremental runs advance stream checkpoints to server-derived `run.start` (never completion time or max observed timestamp) and query from `checkpoint - overlap_seconds` (default `300s`).
 - **Quiet delta cost:** Two repository checks, labels, milestones, and three single-page streams require roughly 7 API calls when nothing changed.
@@ -62,4 +62,4 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
 - GitHub REST offers no shared snapshot token across endpoints (`non_atomic_remote_scan`).
 - Edit history backfill and GraphQL review thread resolution are not captured (`no_edit_backfill`, `no_thread_resolution`).
 - Incremental deltas do not revisit untouched PR reviews until `git forge sync --full` runs (`partial_review_coverage_since_last_full`).
-- Patch acquisition, additional forge providers, restoration, and resumable multi-window staging are outside M2/M3 scope.
+- v0.1.0 omits full pull request patches, restoration to a live forge, and resumable multi-window staging. Inline review comments can include diff hunks.

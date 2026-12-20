@@ -1,4 +1,4 @@
-# Archive Contract (M0, Format v1)
+# Archive format v1
 
 This document defines the canonical on-disk structure, validation rules, coverage semantics, and generated Markdown contract stored on `refs/heads/forge-history`.
 

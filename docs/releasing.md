@@ -14,7 +14,7 @@ This document describes reproducible release builds, cross-platform distribution
 | `linux` | `arm64` | `.tar.gz` | `git-forge` |
 | `windows` | `amd64` | `.zip` | `git-forge.exe` |
 
-Each archive includes the binary plus `README.md`, `CHANGELOG.md`, and `docs/user-guide.md`.
+Each archive includes the binary, license and notice, README, changelog, and the Markdown guides in `docs/`.
 
 ## Reproducible local build
 
@@ -54,22 +54,27 @@ Verify version reporting on the extracted local binary:
 
 ## v0.1.0 release checklist
 
-Before tagging `v0.1.0`:
+Run these checks on the final release commit before tagging `v0.1.0`:
 
 - [ ] Offline gate passes: `go test -race -count=1 ./... && go vet ./...`.
 - [ ] Zero third-party Go dependencies confirmed (`go list -m all`).
 - [ ] Reproducible build verified across two clean output directories with identical `SHA256SUMS`.
 - [ ] Live acceptance measurements verified for baseline, incremental sync, full reconciliation, archive sizing, offline discovery, and clone portability.
-- [x] Independent review passed with zero blocking findings.
-- [x] Repository `LICENSE` (Apache 2.0) and `NOTICE` files added before publishing the tag.
+- [ ] Review the final release changes.
+- [ ] Check that the release archives contain `LICENSE`, `NOTICE`, and the Markdown files linked from the README.
 - [ ] Tag `v0.1.0` only after explicit maintainer approval.
 
-## Explicit v0.1.0 non-goals
+For a bounded live check, run the following command against the default public repository or set `HYPOMNEMA_LIVE_REPO` to another small public repository. The test makes read-only GitHub requests and writes to a temporary Git repository.
 
-- Optional PR patch acquisition (metadata-only profile is shipped; `patches` coverage is explicitly `excluded`).
-- Additional forge providers (GitLab, Gitea, Forgejo).
-- Archive restoration back to a live forge.
-- Dedicated search service or index database.
-- Resumable multi-window staging across process restarts.
-- Edit-history backfill and GraphQL review-thread resolution state.
-- Automated archive publication or history rewriting commands.
+```sh
+HYPOMNEMA_LIVE_GITHUB_TEST=1 go test -v -count=1 ./internal/github -run TestLiveGitHubBoundedValidation
+```
+
+## Publish the Homebrew formula
+
+The [Homebrew tap](https://github.com/curedbylethe/homebrew-tap) builds Hypomnema from the tagged source and installs `git-forge`.
+
+1. Wait for the tag and release to appear on [GitHub Releases](https://github.com/curedbylethe/hypomnema/releases). Check that all five binaries and `SHA256SUMS` appear in the release assets.
+2. Download the exact source tarball from the URL in `Formula/hypomnema.rb` and set the formula's `sha256` to that file's SHA-256 digest. The binary archives have different digests.
+3. Run the tap's CI and confirm the formula builds and passes its test before merging the tap change.
+4. From a separate installation, run `brew install curedbylethe/tap/hypomnema` and check that `git forge --version` reports the release version.

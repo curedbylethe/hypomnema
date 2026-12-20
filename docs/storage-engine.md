@@ -1,4 +1,4 @@
-# Git Storage Engine (M1)
+# Git storage engine
 
 This document describes how Hypomnema stores, updates, verifies, and inspects `refs/heads/forge-history` using installed Git plumbing commands.
 
