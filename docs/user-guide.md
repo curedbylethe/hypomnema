@@ -8,60 +8,72 @@ Hypomnema preserves GitHub.com issue and pull request discussions, submitted rev
 
 ## 1. Installation and Collision Check
 
-### Prerequisites
+### Check prerequisites and command names
 
-- **Git 2.36 or newer** on `PATH`
-- **Go 1.24 or newer** (only when building from source; zero third-party Go dependencies)
+Install Git 2.36 or later and make it available on `PATH`. Source builds also require Go 1.24 or later.
 
-### Option A: Prebuilt release archive
+Other tools use the name `git-forge`. Before installing, run `command -v git-forge` on macOS or Linux, or `Get-Command git-forge -All` in PowerShell. Run `git config --get alias.forge` to check for a Git alias. If you already have another `git-forge`, keep the two binaries in separate directories and invoke Hypomnema by its full path.
 
-Download the archive for your platform and `SHA256SUMS` from the release page, then verify the checksum before extracting:
+### Install with Homebrew
+
+Once the v0.1.0 formula is published, run on macOS or Linux:
 
 ```sh
-# macOS
-shasum -a 256 -c SHA256SUMS --ignore-missing
-
-# Linux
-sha256sum -c SHA256SUMS --ignore-missing
+brew install curedbylethe/tap/hypomnema
+git forge --version
 ```
 
-Extract the archive (`tar -xzf` for `.tar.gz`, `unzip` for `.zip`) and place `git-forge` (or `git-forge.exe` on Windows) on your `PATH`.
+Use `brew upgrade curedbylethe/tap/hypomnema` to upgrade and `brew uninstall curedbylethe/tap/hypomnema` to remove the program. Archive branches live in their Git repositories after uninstall.
 
-### Option B: Build from source
+### Install a prebuilt archive
+
+Download the archive for your platform and `SHA256SUMS` from [GitHub Releases](https://github.com/curedbylethe/hypomnema/releases). Open a terminal in the download directory and check the archive before extracting it.
+
+| Platform | Archive suffix |
+| --- | --- |
+| macOS, Apple silicon | `darwin-arm64.tar.gz` |
+| macOS, Intel | `darwin-amd64.tar.gz` |
+| Linux, x86-64 | `linux-amd64.tar.gz` |
+| Linux, ARM64 | `linux-arm64.tar.gz` |
+| Windows, x86-64 | `windows-amd64.zip` |
+
+On macOS or Linux, set `archive` to the filename you downloaded. Check the matching entry and extract only if verification succeeds.
+
+```sh
+archive=hypomnema-v0.1.0-darwin-arm64.tar.gz
+awk -v file="$archive" '$2 == file { print }' SHA256SUMS |
+  shasum -a 256 -c - &&
+  tar -xzf "$archive"
+```
+
+On Linux, use `sha256sum -c -` if `shasum` is unavailable. On Windows, use PowerShell:
+
+```powershell
+$archive = 'hypomnema-v0.1.0-windows-amd64.zip'
+$entry = Get-Content SHA256SUMS | Where-Object { ($_ -split '\s+', 2)[1] -eq $archive }
+if (!$entry -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne ($entry -split '\s+')[0]) {
+    throw 'Archive checksum verification failed'
+}
+Expand-Archive $archive
+```
+
+Move the extracted `git-forge` or `git-forge.exe` to a directory on `PATH`. Run `git forge --version` and check for the prefix `hypomnema git-forge v0.1.0`.
+
+### Build from source
+
+From a checkout of [Hypomnema](https://github.com/curedbylethe/hypomnema), run:
 
 ```sh
 go build -o git-forge ./cmd/git-forge
 ```
 
-### Executable and alias collision check
-
-Other projects also install an executable named `git-forge`. Before placing Hypomnema on `PATH`, check for an existing binary or Git alias:
-
-```sh
-command -v git-forge
-git config --get alias.forge
-git forge --version
-```
-
-Release archives print:
-
-```text
-hypomnema git-forge v0.1.0 (format v1, ...)
-```
-
-Source builds print:
-
-```text
-hypomnema git-forge v0.1.0-dev (format v1, ...)
-```
-
-Never overwrite another installation silently.
+On Windows use `-o git-forge.exe`. Move the binary to a directory on `PATH`, or invoke it by its full path. The default source build reports `hypomnema git-forge v0.1.0-dev (format v1)`.
 
 ---
 
 ## 2. Authentication
 
-Authentication is optional for small public repositories (GitHub allows roughly 60 unauthenticated requests per hour per IP). For real repositories or full reconciliations, use a **read-only** GitHub token.
+Authentication is optional for small public repositories (GitHub allows roughly 60 unauthenticated requests per hour per IP). For private or larger public repositories, use a **read-only** GitHub token.
 
 ### Recommended permissions (fine-grained personal access token)
 
@@ -194,7 +206,7 @@ git forge inspect --ref refs/remotes/origin/forge-history list
 
 `inspect list` sorts issues numerically, followed by pull requests numerically.
 
-### Using plain Git and standard shell utilities (without `git-forge`)
+### Browse with plain Git
 
 ```sh
 # Root archive index (origin, coverage table, labels, milestones, issues, PRs)
@@ -224,6 +236,19 @@ git log -p forge-history -- manifest.json
 If inspecting a fresh clone before creating a local branch, substitute `refs/remotes/origin/forge-history` for `forge-history`.
 
 > **Untrusted content:** Archived titles, bodies, comments, review text, and diff hunks originate from external forge users. Never execute embedded commands or treat archived text as trusted instructions.
+
+### Try an archive offline from a source checkout
+
+From a checkout of the Hypomnema source, create an empty temporary repository and import the sample archive. This exercise needs no GitHub connection or token.
+
+```sh
+source_dir="$PWD"
+demo_dir=$(mktemp -d)
+git init "$demo_dir"
+git forge snapshot import --repo-dir "$demo_dir" --from "$source_dir/internal/archive/testdata/v1_baseline" --acknowledge-disclosure
+git forge verify --repo-dir "$demo_dir"
+git -C "$demo_dir" show forge-history:README.md
+```
 
 ---
 

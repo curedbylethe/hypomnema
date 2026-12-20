@@ -1,4 +1,4 @@
-# Architectural Decisions
+# Architectural decisions
 
 ## D-1: In-repository orphan `forge-history` branch
 
@@ -79,3 +79,9 @@
 - **Decision:** When a parent's refreshed REST `comments` count exceeds the collected count after a non-capped `GET /issues/{N}/comments` repair, paginate `GET /issues/{N}/timeline` (still REST `2026-03-10`). If `/timeline` fails, terminates on a full page, or exposes any `"commented"` event ID absent from collected comments, fail closed with `ErrPaginationTruncated`. Only when both `/comments` and `/timeline` complete below `per_page` with no missing comment ID may collection succeed, explicitly recording `provider_comment_count_discrepancy` in `manifest.limitations` (carried across incremental syncs and cleared on a clean full sync).
 - **Rejected alternatives:** Always failing closed on any REST `comments` counter mismatch (blocks real repositories with stale denormalized counters such as `cli/go-gh#2`, where REST `/comments`, `/timeline`, GraphQL `comments.totalCount`, and the web UI all show `0`); trusting `GET /issues/{N}/comments` alone without independent corroboration (would mask silent omissions); introducing a GraphQL fallback (against D-6).
 - **Consequences:** Real repositories with stale GitHub counters archive cleanly with honest limitation reporting while genuine omissions and capped pages remain fail-closed.
+
+## D-14: Homebrew builds from tagged source
+
+- **Decision**. Publish Hypomnema in the existing Homebrew tap as a Go source formula with a checksum for the release source tarball.
+- **Rationale**. This follows the tap's packaging workflow and lets tap CI build and test the same version on macOS and Linux.
+- **Consequences**. Publish the release tag before finalizing the formula checksum. GitHub Releases also provide prebuilt binaries, including Windows builds.
