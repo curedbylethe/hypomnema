@@ -259,25 +259,56 @@ func (s *Store) IsAncestor(ctx context.Context, ancestor, descendant string) (bo
 
 // DiscoverRemoteArchives validates cached tracking refs for the selected branch.
 func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCandidate, error) {
-	out, err := s.run(ctx, nil, nil, "remote")
+	remotesOut, err := s.run(ctx, nil, nil, "remote")
 	if err != nil {
 		return nil, err
 	}
-	remotes := strings.Fields(string(out))
-	out, err = s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes")
+	tips, err := s.trackingRefTips(ctx, strings.Fields(string(remotesOut)), s.archiveBranch)
+	if err != nil {
+		return nil, err
+	}
+
+	var candidates []RemoteArchiveCandidate
+	for _, tip := range tips {
+		if tip.oid == "" {
+			continue
+		}
+		if _, _, err := s.VerifyAncestryChain(ctx, tip.oid); err != nil {
+			return nil, fmt.Errorf("remote archive %s invalid: %w", tip.ref, err)
+		}
+		m, err := s.ReadManifest(ctx, tip.oid)
+		if err != nil {
+			return nil, err
+		}
+		if err := archive.ValidateManifest(m); err != nil {
+			return nil, fmt.Errorf("remote archive %s invalid: %w", tip.ref, err)
+		}
+		candidates = append(candidates, RemoteArchiveCandidate{Ref: tip.ref, OID: tip.oid, Origin: m.Origin})
+	}
+	return candidates, nil
+}
+
+type trackingRefTip struct {
+	ref string
+	oid string
+}
+
+// trackingRefTips returns sorted cached tracking refs for branch and rejects symbolic refs.
+// Enumeration omits dangling symbolic refs, so exact refs for configured remotes are probed too.
+func (s *Store) trackingRefTips(ctx context.Context, remotes []string, branch string) ([]trackingRefTip, error) {
+	out, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes")
 	if err != nil {
 		return nil, err
 	}
 	tips := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		ref, oid, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t")
-		if ok && archiveStatusBranch(ref, remotes) == s.archiveBranch {
+		if ok && archiveStatusBranch(ref, remotes) == branch {
 			tips[ref] = oid
 		}
 	}
-	// Enumeration omits dangling symbolic refs. Probe exact refs for configured remotes.
 	for _, remote := range remotes {
-		ref := trackingStatusPrefix + remote + "/" + s.archiveBranch
+		ref := trackingStatusPrefix + remote + "/" + branch
 		if _, ok := tips[ref]; !ok {
 			tips[ref] = ""
 		}
@@ -287,31 +318,16 @@ func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCand
 		refs = append(refs, ref)
 	}
 	sort.Strings(refs)
-
-	var candidates []RemoteArchiveCandidate
+	result := make([]trackingRefTip, 0, len(refs))
 	for _, ref := range refs {
-		if symbolic, _, err := s.directSymbolicRef(ctx, ref); err != nil {
+		if symbolic, target, err := s.directSymbolicRef(ctx, ref); err != nil {
 			return nil, err
 		} else if symbolic {
-			return nil, fmt.Errorf("%w: remote-tracking ref %s is symbolic", ErrSymbolicRef, ref)
+			return nil, fmt.Errorf("%w: remote-tracking ref %s -> %s is symbolic", ErrSymbolicRef, ref, target)
 		}
-		oid := tips[ref]
-		if oid == "" {
-			continue
-		}
-		if _, _, err := s.VerifyAncestryChain(ctx, oid); err != nil {
-			return nil, fmt.Errorf("remote archive %s invalid: %w", ref, err)
-		}
-		m, err := s.ReadManifest(ctx, oid)
-		if err != nil {
-			return nil, err
-		}
-		if err := archive.ValidateManifest(m); err != nil {
-			return nil, fmt.Errorf("remote archive %s invalid: %w", ref, err)
-		}
-		candidates = append(candidates, RemoteArchiveCandidate{Ref: ref, OID: oid, Origin: m.Origin})
+		result = append(result, trackingRefTip{ref: ref, oid: tips[ref]})
 	}
-	return candidates, nil
+	return result, nil
 }
 
 func checkOriginIdentity(existing, candidate archive.Origin) error {
