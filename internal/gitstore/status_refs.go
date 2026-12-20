@@ -73,7 +73,10 @@ func (s *Store) statusRefs(ctx context.Context, selected string) ([]statusRef, e
 	}
 	var remotes []string
 	if len(out) > 0 {
-		remotes = strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		remotes = strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
+		for i := range remotes {
+			remotes[i] = strings.TrimSuffix(remotes[i], "\r")
+		}
 	}
 	branch := archiveStatusBranch(selected, remotes)
 	out, err = s.run(ctx, nil, nil, "for-each-ref",
@@ -89,7 +92,8 @@ func (s *Store) statusRefs(ctx context.Context, selected string) ([]statusRef, e
 	} else {
 		branches[branch] = true
 	}
-	for _, line := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		ref, rest, ok := strings.Cut(line, "\t")
 		if !ok {
 			continue
@@ -122,7 +126,7 @@ func (s *Store) statusRefs(ctx context.Context, selected string) ([]statusRef, e
 			if seen[ref] {
 				continue
 			}
-			symbolic, target, err := s.symbolicRef(ctx, ref, "--no-recurse")
+			symbolic, target, err := s.directSymbolicRef(ctx, ref)
 			if err != nil {
 				return nil, err
 			}

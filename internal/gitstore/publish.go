@@ -450,7 +450,7 @@ func classifyRefTxError(err error, stderr string) error {
 	}
 	msg := strings.ToLower(wrapped.Error())
 	switch {
-	case strings.Contains(msg, "hook declined") || strings.Contains(msg, "reference-transaction"):
+	case strings.Contains(msg, "hook declined") || strings.Contains(msg, "ref updates aborted by hook") || strings.Contains(msg, "reference-transaction"):
 		return fmt.Errorf("%w: %w", ErrHookRejected, wrapped)
 	case strings.Contains(msg, ".lock"):
 		return fmt.Errorf("%w: %w", ErrLockContention, wrapped)
