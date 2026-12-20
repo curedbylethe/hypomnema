@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/curedbylethe/hypomnema/internal/gitstore"
 )
 
 func isolatedEnv(t *testing.T, extraPATH string) []string {
@@ -437,6 +440,11 @@ func TestCLIHelpFlagsDisclosureAndHints(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
+	if code := runWithConfig([]string{"snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--json"}, cliConfig{}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"tip_oid"`) || strings.Contains(out.String(), `"TipOID"`) {
+		t.Fatalf("snapshot import --json fields not snake_case: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
 	if code := runWithConfig([]string{"inspect", "pr", "42", "--json", "--repo-dir", repoDir}, cliConfig{}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"issue_id": "8728581234567890123"`) {
 		t.Fatalf("inspect trailing flags failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
 	}
@@ -458,6 +466,24 @@ func TestCLIHelpFlagsDisclosureAndHints(t *testing.T) {
 	for _, want := range []string{"Integrity: PASS", "Freshness & Coverage", "Uncertainty:", "Known Exclusions & Limitations:", "metadata_only_profile"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("verify output missing section %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestEmitCLIErrorCancellationOutcomes(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		err  error
+		want string
+	}{
+		{"archive", &gitstore.PublishError{Err: context.Canceled, Committed: true, TipOID: "abc"}, "archive canceled; archive ref was updated to abc"},
+		{"snapshot import", &gitstore.PublishError{Err: context.Canceled, VerifiedUnchanged: true}, "snapshot import canceled; refs/heads/forge-history and checkpoints were not modified"},
+		{"sync", &gitstore.PublishError{Err: context.Canceled}, "sync canceled; archive ref state is unverified"},
+	}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		if code := emitCLIError(&buf, tc.cmd, tc.err, "", ""); code != 130 || !strings.Contains(buf.String(), tc.want) {
+			t.Errorf("%s: code=%d stderr=%q, want %q", tc.cmd, code, buf.String(), tc.want)
 		}
 	}
 }

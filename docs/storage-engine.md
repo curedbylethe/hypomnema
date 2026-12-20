@@ -50,8 +50,8 @@ Before writing, `Publish` verifies:
    - Send `create` (new ref) or `update <new> <old>` (existing ref) and `prepare`, wait for `prepare: ok`.
    - Recheck symbolic ref status and worktree occupancy while prepared.
    - Send `commit`, wait for `commit: ok`, and read back `refs/heads/forge-history`.
-6. On failure, close `stdin` and wait for child exit before reading `stderr` and classifying errors (`ErrHookRejected`, `ErrConcurrentModification`, `ErrLockContention`).
-7. On lost commit acknowledgment, re-read `refs/heads/forge-history` and treat the write as succeeded only if it points to the candidate commit or a descendant.
+6. On failure, close `stdin` and wait for child exit before reading `stderr` and classifying errors (`ErrHookRejected`, `ErrConcurrentModification`, `ErrLockContention`), preserving `context.Canceled` chains.
+7. On lost commit acknowledgment or cancellation around the commit check, re-read `refs/heads/forge-history` using `context.WithoutCancel` with a short timeout. Return an explicit committed/verified-unchanged/unverified outcome and treat the write as succeeded only if the ref points to the candidate commit or a descendant; report the committed tip when cancellation races with an applied update.
 8. Both filesystem hooks and named config `reference-transaction` hooks (Git 2.54+) are respected. Stale `.lock` files are never deleted automatically.
 
 ## Offline verification
