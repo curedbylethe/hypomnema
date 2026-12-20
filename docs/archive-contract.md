@@ -1,6 +1,8 @@
 # Archive format v1
 
-This document defines the canonical on-disk structure, validation rules, coverage semantics, and generated Markdown contract stored on `refs/heads/forge-history`.
+This document defines the canonical on-disk structure, validation rules, coverage semantics, and generated Markdown contract stored on each archive branch. The default is `refs/heads/forge-history`.
+
+Each explicitly selected `refs/heads/forge-history-<name>` branch uses the same v1 tree layout. Its manifest binds the history to one provider, instance, and repository ID. Record paths and pull request numbers are relative to that tree. Repository aliases, access, coverage, checkpoints, and uncertainty belong to that history.
 
 ## Tree layout
 
@@ -75,7 +77,7 @@ Required coverage keys: `issues`, `pulls`, `issue_comments`, `reviews`, `review_
 - **Partial review coverage limitation:** Incremental runs that scan only affected PR reviews add `partial_review_coverage_since_last_full` to `limitations` until the next full reconciliation.
 - **Provider comment count discrepancy:** When a parent's refreshed REST `comments` count exceeds collected comments and both non-capped `/issues/{N}/comments` and `/issues/{N}/timeline` corroborate no missing `"commented"` event ID, `provider_comment_count_discrepancy` is recorded in `limitations` until a clean full reconciliation of `issue_comments`.
 
-Offline inventory uses the provider, instance, and repository ID in each tip's manifest. Two archives can have the same slug and refer to different repositories. Visibility, run, and coverage describe the observations recorded at that tip. Status validates the manifest, including the timestamps, reason, evidence, and unique paths of its unconfirmed entries. Verify also checks that each path resolves to a stored record. The inventory is a CLI report outside the v1 tree.
+Offline inventory uses the provider, instance, and repository ID in each tip's manifest. Two archives can have the same slug and refer to different repositories. Visibility, run, and coverage describe the observations recorded at that tip. Status validates the manifest, including the timestamps, reason, evidence, and unique paths of its unconfirmed entries. Verify also checks that each path resolves to a stored record. The inventory is a CLI report outside the v1 tree. Full verification also supports a checkout that contains only the named archive branch.
 
 ## Relational validation
 

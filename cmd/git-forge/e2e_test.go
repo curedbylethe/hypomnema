@@ -51,6 +51,8 @@ type e2eMockServer struct {
 	srv          *httptest.Server
 	serverTime   time.Time
 	slug         string
+	repoID       github.FlexibleID
+	pullBody     string
 	ownerID      string
 	visibility   string
 	issueBody    string
@@ -66,6 +68,7 @@ func newE2EMockServer(t *testing.T) *e2eMockServer {
 	m := &e2eMockServer{
 		serverTime: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC),
 		slug:       "acme/widget",
+		repoID:     "1503558971",
 		ownerID:    "106576103",
 		visibility: "public",
 		issueBody:  "initial issue body",
@@ -76,6 +79,7 @@ func newE2EMockServer(t *testing.T) *e2eMockServer {
 		fm := m.failMode
 		st := m.serverTime
 		slug := m.slug
+		repoID, pullBody := m.repoID, m.pullBody
 		ownerID := m.ownerID
 		vis := m.visibility
 		issBody := m.issueBody
@@ -131,17 +135,35 @@ func newE2EMockServer(t *testing.T) *e2eMockServer {
 		}
 
 		p := r.URL.Path
+		repoURL := m.srv.URL + "/repos/" + slug
+		const itemTime = "2026-12-17T10:00:00Z"
 		switch {
-		case p == "/repos/"+slug:
+		case p == "/repos/"+slug || (pullBody != "" && p == "/repos/acme/widget"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": 1503558971, "full_name": slug,
+				"id": repoID, "full_name": slug,
 				"owner":             map[string]any{"id": ownerID, "login": "acme", "type": "Organization"},
 				"private":           vis == "private",
 				"visibility":        vis,
 				"has_issues":        true,
 				"has_pull_requests": true,
 			})
-		case strings.HasSuffix(p, "/labels"), strings.HasSuffix(p, "/milestones"), strings.HasSuffix(p, "/pulls/comments"), strings.HasSuffix(p, "/pulls"):
+		case pullBody != "" && strings.HasSuffix(p, "/pulls"):
+			_ = json.NewEncoder(w).Encode([]github.PullRequestDTO{{
+				ID: "8101", Number: 42, URL: repoURL + "/pulls/42",
+				HTMLURL: "https://github.com/" + slug + "/pull/42",
+				Title:   "PR 42", Body: &pullBody, State: "open", CreatedAt: itemTime, UpdatedAt: itemTime,
+				Base: github.GitRefDTO{Ref: "main", SHA: strings.Repeat("b", 40), Label: "acme:main",
+					Repo: &github.RepoRefDTO{ID: repoID, FullName: slug}},
+				Head: github.GitRefDTO{Ref: "feature", SHA: strings.Repeat("c", 40), Label: "acme:feature"},
+			}})
+		case pullBody != "" && strings.HasSuffix(p, "/issues") && r.URL.Query().Get("since") == "":
+			_ = json.NewEncoder(w).Encode([]github.IssueDTO{{
+				ID: "8102", Number: 42, URL: repoURL + "/issues/42",
+				HTMLURL: "https://github.com/" + slug + "/pull/42",
+				Title:   "PR 42", State: "open", CreatedAt: itemTime, UpdatedAt: itemTime,
+				PullRequest: &github.PullRequestMarkerDTO{URL: repoURL + "/pulls/42"},
+			}})
+		case strings.HasSuffix(p, "/labels"), strings.HasSuffix(p, "/milestones"), strings.HasSuffix(p, "/pulls/comments"), strings.HasSuffix(p, "/pulls"), strings.HasSuffix(p, "/pulls/42/reviews"):
 			_, _ = w.Write([]byte(`[]`))
 		case strings.HasSuffix(p, "/issues/comments"):
 			_, _ = w.Write([]byte(`[]`))
@@ -537,4 +559,148 @@ func TestE2EPortabilityCloneContinuationAndIncidentRehearsal(t *testing.T) {
 	}
 	assertE2ESourceState(t, srcBefore, captureE2ESourceState(t, incDir, incEnv))
 	_ = stClone
+}
+
+func TestE2EIndependentNamedArchives(t *testing.T) {
+	t.Setenv("HYPOMNEMA_GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	m := newE2EMockServer(t)
+	dir, env := initE2ERepo(t)
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := runCmd(t, dir, env, "git", args...)
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	invoke := func(want int, cmd string, args ...string) (string, string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		code := runWithConfig(append([]string{cmd, "--repo-dir", dir}, args...), cliConfig{apiBaseURL: m.srv.URL}, &out, &stderr)
+		if code != want {
+			t.Fatalf("%s %v returned %d, want %d\n%s\n%s", cmd, args, code, want, &out, &stderr)
+		}
+		return out.String(), stderr.String()
+	}
+	ctx := context.Background()
+	st, err := gitstore.Open(ctx, dir, gitstore.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := archive.LoadFixtureDir(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_incremental"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.Manifest.Origin.Aliases = []string{"acme/previous"}
+	pub, err := st.Publish(ctx, original, gitstore.PublishOptions{AcknowledgeDisclosure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldState := captureE2ESourceState(t, dir, env)
+	oldPR := git("show", archive.ArchiveRef+":pulls/42/record.json")
+	const named = "refs/heads/forge-history-replacement"
+	const firstClock = "2026-12-18T09:00:00Z"
+
+	m.mu.Lock()
+	m.serverTime, _ = time.Parse(time.RFC3339, firstClock)
+	m.pullBody = "Replacement discussion"
+	m.mu.Unlock()
+
+	if _, errOut := invoke(1, "sync", "--allow-owner-change", "--allow-source-mismatch"); !strings.Contains(errOut, "repository_id") {
+		t.Fatalf("default sync did not reject reused slug: %s", errOut)
+	}
+	invoke(1, "sync", "--archive-name", "replacement")
+	requests := m.requests.Load()
+	for _, name := range []string{"", "../main", "refs/heads/main", "UPPER", "new.lock", "x\ny", "a--b", strings.Repeat("a", 64)} {
+		want := 1
+		if name == "" {
+			want = 2
+		}
+		invoke(want, "archive", "--archive-name", name, "--acknowledge-disclosure")
+	}
+	if _, errOut := invoke(1, "archive", "--archive-name", "replacement"); !strings.Contains(errOut, named) {
+		t.Fatalf("disclosure did not name target: %s", errOut)
+	}
+	if m.requests.Load() != requests {
+		t.Fatal("invalid or unacknowledged archive selected a GitHub source")
+	}
+	git("config", "remote.origin.push", named+":"+named)
+	oldState = captureE2ESourceState(t, dir, env)
+	_, errOut := invoke(0, "archive", "--archive-name", "replacement", "--acknowledge-disclosure")
+	if !strings.Contains(errOut, "explicit_archive_push_refspec") ||
+		!strings.Contains(errOut, "created local orphan branch "+named) {
+		t.Fatalf("selected push risk not reported: %s", errOut)
+	}
+
+	namedStore, err := gitstore.Open(ctx, dir, gitstore.OpenOptions{ArchiveName: "replacement"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, baseOID, baseline, err := namedStore.LoadSnapshot(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseOID == pub.TipOID || git("rev-list", "--parents", named) != baseOID ||
+		baseline.Manifest.Origin.RepositoryID == original.Manifest.Origin.RepositoryID ||
+		baseline.Manifest.Access.Class != "anonymous" || baseline.Manifest.Run.Start != firstClock ||
+		len(baseline.Manifest.Origin.Aliases) != 0 || len(baseline.Manifest.Unconfirmed) != 0 {
+		t.Fatalf("baseline borrowed prior state: %+v", baseline.Manifest)
+	}
+	for family, coverage := range baseline.Manifest.Coverage {
+		if coverage.Mode != "excluded" && (coverage.Mode != "full" || coverage.From != nil ||
+			coverage.Checkpoint == nil || *coverage.Checkpoint != firstClock ||
+			coverage.LastFull == nil || *coverage.LastFull != firstClock) {
+			t.Fatalf("%s borrowed prior coverage: %+v", family, coverage)
+		}
+	}
+	if got := git("show", named+":pulls/42/record.json"); !strings.Contains(got, "Replacement discussion") || got == oldPR {
+		t.Fatalf("incorrect replacement PR 42: %s", got)
+	}
+	invoke(1, "archive", "--archive-name", "replacement", "--acknowledge-disclosure")
+
+	m.mu.Lock()
+	m.serverTime = m.serverTime.Add(5 * time.Minute)
+	m.mu.Unlock()
+	invoke(0, "sync", "--archive-name", "replacement")
+	incrementalOID := git("rev-parse", named)
+	if git("rev-parse", named+"^") != baseOID {
+		t.Fatal("incremental sync did not update the selected branch")
+	}
+	for _, cmd := range []string{"status", "verify"} {
+		out, _ := invoke(0, cmd, "--ref", named)
+		if !strings.Contains(out, "run a full sync with the archive and source selections") ||
+			strings.Contains(out, "'git forge sync --full'") {
+			t.Fatalf("%s gave unsafe freshness guidance: %s", cmd, out)
+		}
+	}
+
+	m.mu.Lock()
+	m.serverTime = m.serverTime.Add(10 * time.Minute)
+	m.slug = "acme/renamed"
+	m.ownerID = "888"
+	m.mu.Unlock()
+	if _, errOut := invoke(1, "sync", "--archive-name", "replacement"); !strings.Contains(errOut, "--allow-owner-change") {
+		t.Fatalf("same-ID transfer bypassed confirmation: %s", errOut)
+	}
+	invoke(0, "sync", "--full", "--archive-name", "replacement", "--allow-owner-change")
+	_, syncedOID, synced, err := namedStore.LoadSnapshot(ctx, "")
+	if err != nil || git("rev-parse", named+"^") != incrementalOID ||
+		synced.Manifest.Origin.Slug != "acme/renamed" || len(synced.Manifest.Origin.Aliases) != 1 ||
+		synced.Manifest.Origin.Aliases[0] != "acme/widget" {
+		t.Fatalf("same-ID move did not retain selected origin history: %v", err)
+	}
+
+	m.mu.Lock()
+	m.repoID = "999999"
+	m.mu.Unlock()
+	if _, errOut := invoke(1, "sync", "--archive-name", "replacement", "--allow-owner-change", "--allow-source-mismatch"); !strings.Contains(errOut, "repository_id") {
+		t.Fatalf("named sync did not reject different ID: %s", errOut)
+	}
+	if git("rev-parse", archive.ArchiveRef) != pub.TipOID || git("show", archive.ArchiveRef+":pulls/42/record.json") != oldPR ||
+		git("rev-parse", named) != syncedOID {
+		t.Fatal("unexpected archive tip or content change")
+	}
+	assertE2ESourceState(t, oldState, captureE2ESourceState(t, dir, env))
 }

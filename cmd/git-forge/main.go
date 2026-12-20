@@ -154,11 +154,12 @@ func printCommandHelp(w io.Writer, cmd string) error {
 	case "archive":
 		fmt.Fprintln(w, "usage: git forge archive --acknowledge-disclosure [flags]")
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Capture an initial full GitHub.com REST (2026-03-10) baseline into refs/heads/forge-history.")
+		fmt.Fprintln(w, "Capture an initial full GitHub.com REST (2026-03-10) baseline. Default branch: forge-history.")
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --acknowledge-disclosure  Required on first write; future broad pushes may expose archive history")
 		fmt.Fprintln(w, "  --repo-dir <dir>          Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --archive-name <name>     Select forge-history-<name> (lowercase letters, digits, hyphens)")
 		fmt.Fprintln(w, "  --remote <name>           Git remote name pointing to GitHub.com")
 		fmt.Fprintln(w, "  --repo <owner/repo>       Explicit GitHub slug (mutually exclusive with --remote)")
 		fmt.Fprintln(w, "  --allow-source-mismatch   Allow --repo to differ from origin remote")
@@ -173,11 +174,12 @@ func printCommandHelp(w io.Writer, cmd string) error {
 	case "sync":
 		fmt.Fprintln(w, "usage: git forge sync [--full] [flags]")
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Synchronize an existing refs/heads/forge-history archive from GitHub.com REST (2026-03-10).")
+		fmt.Fprintln(w, "Synchronize an existing GitHub.com REST (2026-03-10) archive. Default branch: forge-history.")
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Flags:")
 		fmt.Fprintln(w, "  --full                    Reconcile all PR reviews and probe absent records")
 		fmt.Fprintln(w, "  --repo-dir <dir>          Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --archive-name <name>     Select forge-history-<name> (lowercase letters, digits, hyphens)")
 		fmt.Fprintln(w, "  --remote <name>           Git remote name pointing to GitHub.com")
 		fmt.Fprintln(w, "  --repo <owner/repo>       Explicit GitHub slug (mutually exclusive with --remote)")
 		fmt.Fprintln(w, "  --allow-source-mismatch   Allow --repo to differ from origin remote")
@@ -303,7 +305,7 @@ var limitationDescriptions = map[string]string{
 	"non_atomic_remote_scan":                  "GitHub REST has no shared snapshot token across endpoints.",
 	"no_edit_backfill":                        "Historical comment/body edits made between runs are not backfilled.",
 	"no_thread_resolution":                    "REST does not expose GraphQL review-thread resolution state.",
-	"partial_review_coverage_since_last_full": "Incremental sync only refreshed reviews on affected PRs; run 'git forge sync --full'.",
+	"partial_review_coverage_since_last_full": "Incremental sync refreshed reviews on affected PRs only. Run a full sync with the archive and source selections for this history.",
 	"provider_comment_count_discrepancy":      "GitHub reported a higher issue comment count than both /comments and /timeline exposed (e.g., hidden or deleted comments).",
 }
 
@@ -375,21 +377,21 @@ func actionableHint(err error, accessClass string) string {
 	case errors.Is(err, gitstore.ErrReauthorizationRequired):
 		return "confirm the new repository owner or visibility, then re-run with --allow-owner-change"
 	case errors.Is(err, gitstore.ErrLocalBehindRemote):
-		return "fetch and fast-forward refs/heads/forge-history manually from the reviewed remote before syncing"
+		return "fetch and fast-forward the selected archive branch manually from the reviewed remote before syncing"
 	case errors.Is(err, gitstore.ErrDivergedHistory):
-		return "reconcile diverged forge-history tips manually before writing; inspect with 'git forge status'"
+		return "reconcile the selected archive tips manually before writing; inspect with 'git forge status --all'"
 	case errors.Is(err, gitstore.ErrConcurrentModification):
-		return "another writer updated forge-history mid-run; re-run sync against the latest tip"
+		return "the selected archive changed mid-run; retry with the same archive selection"
 	case errors.Is(err, gitstore.ErrLockContention):
 		return "wait for the active Git operation to finish or inspect stale .lock files manually (Hypomnema never deletes locks)"
 	case errors.Is(err, gitstore.ErrBranchCheckedOut):
-		return "switch HEAD/worktrees away from forge-history before writing to the archive"
+		return "switch HEAD and worktrees away from the selected archive branch before writing"
 	case errors.Is(err, gitstore.ErrHookRejected):
 		return "inspect repository reference-transaction hooks reported by 'git forge status'"
 	case errors.Is(err, gitstore.ErrSymbolicRef):
-		return "refs/heads/forge-history is a symbolic ref; replace it with a direct archive branch or remove the symref before retrying"
+		return "replace the reported symbolic ref with a direct archive ref or remove it before retrying"
 	case errors.Is(err, gitstore.ErrInvalidArchive):
-		return "run 'git forge status' or 'git forge verify' to inspect the archive; create one with 'git forge archive --acknowledge-disclosure' if it does not exist"
+		return "run 'git forge status --all' or 'git forge verify --ref <ref>' to inspect the archive"
 	case errors.Is(err, gitstore.ErrMissingObjects):
 		return "fetch the missing archive objects from the reviewed remote or restore from a backup, then re-run 'git forge verify'"
 	case errors.Is(err, github.ErrNotFound):
@@ -419,9 +421,9 @@ func emitCLIError(stderr io.Writer, cmd string, err error, tok, accessClass stri
 			case hasPublishOutcome && pe.Committed:
 				fmt.Fprintf(stderr, "%s canceled; archive ref was updated to %s\n", cmd, pe.TipOID)
 			case hasPublishOutcome && !pe.VerifiedUnchanged:
-				fmt.Fprintf(stderr, "%s canceled; archive ref state is unverified; run 'git forge status'\n", cmd)
+				fmt.Fprintf(stderr, "%s canceled; archive ref state is unverified; run 'git forge status --all'\n", cmd)
 			default:
-				fmt.Fprintf(stderr, "%s canceled; refs/heads/forge-history and checkpoints were not modified\n", cmd)
+				fmt.Fprintf(stderr, "%s canceled; the selected archive ref and checkpoints were not modified\n", cmd)
 			}
 		default:
 			fmt.Fprintf(stderr, "%s canceled\n", cmd)
@@ -436,7 +438,7 @@ func emitCLIError(stderr io.Writer, cmd string, err error, tok, accessClass stri
 }
 
 func printDisclosureWarning(stderr io.Writer, st *gitstore.Store, ctx context.Context) {
-	fmt.Fprintf(stderr, "disclosure: first write creates local orphan branch %s (no Git network writes performed).\n", archive.ArchiveRef)
+	fmt.Fprintf(stderr, "disclosure: first write creates local orphan branch %s (no Git network writes performed).\n", st.ArchiveRef())
 	fmt.Fprintln(stderr, "disclosure: future broad pushes (git push --all, git push --mirror, wildcards) or backups may expose full archive history including prior edits and embedded secrets.")
 	for _, r := range st.InspectPushRisks(ctx) {
 		fmt.Fprintf(stderr, "push-risk [%s]: %s\n", r.Kind, r.Message)
@@ -463,14 +465,27 @@ func newProgressReporter(w io.Writer, enabled bool) func(github.ProgressEvent) {
 	}
 }
 
+func archiveNameFlag(fs *flag.FlagSet) *string {
+	var name string
+	fs.Func("archive-name", "Select the forge-history-<name> branch", func(value string) error {
+		if value == "" {
+			return errors.New("archive name must not be empty")
+		}
+		name = value
+		return nil
+	})
+	return &name
+}
+
 func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("archive", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
+	archiveName := archiveNameFlag(fs)
 	remote := fs.String("remote", "", "Git remote name pointing to GitHub.com")
 	repo := fs.String("repo", "", "Explicit GitHub owner/repo slug (mutually exclusive with --remote)")
 	allowMismatch := fs.Bool("allow-source-mismatch", false, "Allow --repo to differ from origin remote")
-	ack := fs.Bool("acknowledge-disclosure", false, "Acknowledge that creating forge-history may expose archived content on future broad pushes")
+	ack := fs.Bool("acknowledge-disclosure", false, "Acknowledge that creating the archive branch may expose archived content on future broad pushes")
 	overlapSec := fs.Int("overlap-seconds", github.DefaultOverlapSeconds, "Incremental overlap window recorded in manifest")
 	tokenFile := fs.String("token-file", "", "Optional path to file containing a read-only GitHub token")
 	quiet := fs.Bool("quiet", false, "Suppress progress messages")
@@ -495,7 +510,7 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	ctx, stop := signalContext()
 	defer stop()
 
-	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
+	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{ArchiveName: *archiveName})
 	if err != nil {
 		return emitCLIError(stderr, "archive", err, "", "")
 	}
@@ -507,7 +522,7 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	if existingOID != "" {
-		fmt.Fprintf(stderr, "archive error: archive already exists at %s (%s); use 'git forge sync' or 'git forge sync --full'\n", existingRef, existingOID)
+		fmt.Fprintf(stderr, "archive error: archive already exists at %s (%s); use sync with the same archive selection\n", existingRef, existingOID)
 		return 1
 	}
 	printDisclosureWarning(stderr, st, ctx)
@@ -528,7 +543,7 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		return emitCLIError(stderr, "archive", err, "", "")
 	}
 	if !*quiet && !*asJSON {
-		fmt.Fprintf(stderr, "Archiving GitHub %s into %s (ref %s, auth=%s)\n", src.Slug, st.CommonDir, archive.ArchiveRef, tokSrc)
+		fmt.Fprintf(stderr, "Archiving GitHub %s into %s (ref %s, auth=%s)\n", src.Slug, st.CommonDir, st.ArchiveRef(), tokSrc)
 	}
 
 	client, err := github.NewClient(github.ClientOptions{
@@ -553,7 +568,7 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	}
 
 	if !*quiet && !*asJSON {
-		fmt.Fprintf(stderr, "[gitstore] publish: writing archive snapshot to %s\n", archive.ArchiveRef)
+		fmt.Fprintf(stderr, "[gitstore] publish: writing archive snapshot to %s\n", st.ArchiveRef())
 	}
 	empty := ""
 	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
@@ -584,6 +599,7 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	full := fs.Bool("full", false, "Run full reconciliation including all PR reviews and absent-record probes")
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
+	archiveName := archiveNameFlag(fs)
 	remote := fs.String("remote", "", "Git remote name pointing to GitHub.com")
 	repo := fs.String("repo", "", "Explicit GitHub owner/repo slug (mutually exclusive with --remote)")
 	allowMismatch := fs.Bool("allow-source-mismatch", false, "Allow --repo to differ from origin remote")
@@ -612,7 +628,7 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	ctx, stop := signalContext()
 	defer stop()
 
-	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{})
+	st, err := gitstore.Open(ctx, *repoDir, gitstore.OpenOptions{ArchiveName: *archiveName})
 	if err != nil {
 		return emitCLIError(stderr, "sync", err, "", "")
 	}
@@ -624,18 +640,24 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		return emitCLIError(stderr, "sync", err, "", "")
 	}
 	if baseOID == "" || prevSnap == nil {
-		fmt.Fprintln(stderr, "sync error: archive not initialized; run 'git forge archive --acknowledge-disclosure' first")
+		nameArg := ""
+		if *archiveName != "" {
+			nameArg = " --archive-name " + *archiveName
+		}
+		fmt.Fprintf(stderr, "sync error: archive not initialized at %s; run 'git forge archive --acknowledge-disclosure%s' with the same source selection first\n", st.ArchiveRef(), nameArg)
 		return 1
 	}
 
 	// Fail fast on remote-tracking divergence or staleness before spending API quota.
-	if status, sErr := st.Status(ctx, ""); sErr == nil {
-		if status.SyncState == "local_behind" {
-			return emitCLIError(stderr, "sync", gitstore.ErrLocalBehindRemote, "", prevSnap.Manifest.Access.Class)
-		}
-		if status.SyncState == "diverged" || status.SyncState == "remotes_diverged" {
-			return emitCLIError(stderr, "sync", gitstore.ErrDivergedHistory, "", prevSnap.Manifest.Access.Class)
-		}
+	status, err := st.Status(ctx, "")
+	if err != nil {
+		return emitCLIError(stderr, "sync", err, "", prevSnap.Manifest.Access.Class)
+	}
+	switch status.SyncState {
+	case "local_behind":
+		return emitCLIError(stderr, "sync", gitstore.ErrLocalBehindRemote, "", prevSnap.Manifest.Access.Class)
+	case "diverged", "remotes_diverged":
+		return emitCLIError(stderr, "sync", gitstore.ErrDivergedHistory, "", prevSnap.Manifest.Access.Class)
 	}
 
 	src, err := github.ResolveSource(ctx, st, github.SourceOptions{
@@ -655,7 +677,7 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		modeLabel = "full"
 	}
 	if !*quiet && !*asJSON {
-		fmt.Fprintf(stderr, "Syncing (%s) GitHub %s into %s (base %s, auth=%s)\n", modeLabel, src.Slug, st.CommonDir, shortOID(baseOID), tokSrc)
+		fmt.Fprintf(stderr, "Syncing (%s) GitHub %s into %s (ref %s, base %s, auth=%s)\n", modeLabel, src.Slug, st.CommonDir, st.ArchiveRef(), shortOID(baseOID), tokSrc)
 	}
 
 	client, err := github.NewClient(github.ClientOptions{
@@ -682,7 +704,7 @@ func cmdSync(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 	}
 
 	if !*quiet && !*asJSON {
-		fmt.Fprintf(stderr, "[gitstore] publish: writing archive snapshot to %s\n", archive.ArchiveRef)
+		fmt.Fprintf(stderr, "[gitstore] publish: writing archive snapshot to %s\n", st.ArchiveRef())
 	}
 	pub, err := st.Publish(ctx, res.Snapshot, gitstore.PublishOptions{
 		AllowOwnerOrVisibilityChange: *allowOwnerChange,
@@ -718,10 +740,10 @@ func printCommandSummary(s commandSummary, stdout, stderr io.Writer, asJSON bool
 		return 0
 	}
 	if !s.Publish.Changed {
-		fmt.Fprintf(stdout, "No changes; archive tip remains %s (requests=%d)\n", s.Publish.TipOID, s.Stats.TotalRequests)
+		fmt.Fprintf(stdout, "No changes; %s remains at %s (requests=%d)\n", s.Publish.Ref, s.Publish.TipOID, s.Stats.TotalRequests)
 	} else {
-		fmt.Fprintf(stdout, "Published %s (tree %s, requests=%d, subtrees reused=%d, created=%d)\n",
-			s.Publish.TipOID, s.Publish.TreeOID, s.Stats.TotalRequests, s.Publish.SubtreesReused, s.Publish.SubtreesCreated)
+		fmt.Fprintf(stdout, "Published %s to %s (tree %s, requests=%d, subtrees reused=%d, created=%d)\n",
+			s.Publish.TipOID, s.Publish.Ref, s.Publish.TreeOID, s.Stats.TotalRequests, s.Publish.SubtreesReused, s.Publish.SubtreesCreated)
 	}
 	if s.RenamedFrom != "" {
 		fmt.Fprintf(stdout, "Repository renamed: %s -> %s (prior slug recorded in aliases)\n", s.RenamedFrom, s.ResolvedSlug)
@@ -743,7 +765,7 @@ func printCommandSummary(s commandSummary, stdout, stderr io.Writer, asJSON bool
 	}
 	fmt.Fprintf(stdout, "Unconfirmed: %d\n", s.Unconfirmed)
 	if s.Publish.Initialized {
-		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", archive.ArchiveRef)
+		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", s.Publish.Ref)
 	}
 	for _, w := range s.Publish.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
@@ -907,7 +929,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, formatCoverageLine(fam, cov))
 		}
 		if needsFullFreshnessHint(rep.Coverage) {
-			fmt.Fprintln(stdout, "  Freshness:  incremental coverage present; run 'git forge sync --full' periodically to reconcile untouched reviews and absent records")
+			fmt.Fprintln(stdout, "  Freshness:  incremental coverage present; run a full sync with the archive and source selections for this history")
 		}
 		fmt.Fprintln(stdout, "  Offline:    local and remote-tracking refs cannot verify remote freshness without syncing")
 	}
@@ -1075,7 +1097,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, formatCoverageLine(fam, cov))
 	}
 	if needsFullFreshnessHint(rep.Coverage) {
-		fmt.Fprintln(stdout, "  Freshness:   incremental coverage present; run 'git forge sync --full' periodically")
+		fmt.Fprintln(stdout, "  Freshness:   incremental coverage present; run a full sync with the archive and source selections for this history")
 	}
 	fmt.Fprintln(stdout, "  Offline:     local and remote-tracking refs cannot verify remote freshness without syncing")
 

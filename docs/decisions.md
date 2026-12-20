@@ -89,3 +89,9 @@
 ## D-15: Offline inventory by ref and repository identity
 
 Explicit status compares local and cached tracking copies that share a branch name and the provider, instance, and repository ID. The inventory reports each tip independently. A branch name or slug can be reused by an unrelated repository, so neither is sufficient for comparison. Recording a shared inventory in an archive tree would couple independent histories. Status validates the manifest before reporting capture metadata. Full verification checks its references against the stored records.
+
+## D-16: Explicit sibling branches for independent archive writes
+
+- **Decision:** Use `--archive-name <name>` to select `refs/heads/forge-history-<name>` for `archive` and `sync`. The selection governs local and tracking checks, push warnings, snapshot loading, and the ref update. Read-only verification accepts a named archive-only checkout.
+- **Rationale:** Replacement repositories and mirrors can reuse pull request numbers. Independent v1 histories preserve both sets of records and capture state. The repository ID in the manifest keeps each history bound to one source.
+- **Alternatives considered:** Automatic selection from the remote can change the write destination after a URL change. Nesting branches under `forge-history/` conflicts with the default Git ref. A new archive layout would require reader changes.

@@ -304,7 +304,7 @@ func TestCLIArchiveSyncFullAndGuards(t *testing.T) {
 	if code, out, errOut := invoke("sync", "--repo-dir", repoDir, "--json"); code != 0 || !strings.Contains(out, `"command": "sync"`) {
 		t.Fatalf("incremental sync failed: code=%d stdout=%s stderr=%s", code, out, errOut)
 	}
-	if code, out, _ := invoke("status", "--repo-dir", repoDir); code != 0 || !strings.Contains(out, "git forge sync --full") {
+	if code, out, _ := invoke("status", "--repo-dir", repoDir); code != 0 || !strings.Contains(out, "run a full sync with the archive and source selections") {
 		t.Fatalf("expected freshness hint in status, code=%d stdout=%s", code, out)
 	}
 
@@ -562,7 +562,7 @@ func TestEmitCLIErrorCancellationOutcomes(t *testing.T) {
 		want string
 	}{
 		{"archive", &gitstore.PublishError{Err: context.Canceled, Committed: true, TipOID: "abc"}, "archive canceled; archive ref was updated to abc"},
-		{"snapshot import", &gitstore.PublishError{Err: context.Canceled, VerifiedUnchanged: true}, "snapshot import canceled; refs/heads/forge-history and checkpoints were not modified"},
+		{"snapshot import", &gitstore.PublishError{Err: context.Canceled, VerifiedUnchanged: true}, "snapshot import canceled; the selected archive ref and checkpoints were not modified"},
 		{"sync", &gitstore.PublishError{Err: context.Canceled}, "sync canceled; archive ref state is unverified"},
 	}
 	for _, tc := range cases {

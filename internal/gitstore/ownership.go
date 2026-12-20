@@ -36,7 +36,7 @@ type WorktreeInfo struct {
 	Bare   bool
 }
 
-// RemoteArchiveCandidate describes a discovered refs/remotes/*/forge-history tip.
+// RemoteArchiveCandidate describes a discovered tracking tip for the selected archive branch.
 type RemoteArchiveCandidate struct {
 	Ref    string
 	OID    string
@@ -78,37 +78,38 @@ func (s *Store) ListWorktrees(ctx context.Context) ([]WorktreeInfo, error) {
 	return list, nil
 }
 
-// CheckBranchOwnership verifies refs/heads/forge-history is not symbolic, has no namespace
+// CheckBranchOwnership verifies the selected archive ref is not symbolic, has no namespace
 // collision, and is not checked out or targeted by an unborn HEAD in the main repo or any worktree.
 func (s *Store) CheckBranchOwnership(ctx context.Context) error {
-	isSym, target, err := s.directSymbolicRef(ctx, archive.ArchiveRef)
+	ref := s.ArchiveRef()
+	isSym, target, err := s.directSymbolicRef(ctx, ref)
 	if err != nil {
 		return err
 	}
 	if isSym {
-		return fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
+		return fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, ref, target)
 	}
 
-	// Reject ref namespace collisions like refs/heads/forge-history/foo.
-	coll, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)", archive.ArchiveRef+"/")
+	// Reject refs below the selected branch name.
+	coll, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)", ref+"/")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(string(coll)) != "" {
-		return fmt.Errorf("%w: conflicting namespace refs under %s/", ErrUnrelatedBranch, archive.ArchiveRef)
+		return fmt.Errorf("%w: conflicting namespace refs under %s/", ErrUnrelatedBranch, ref)
 	}
 
 	// Check both CommonDir HEAD (bare/main repo) and GitDir HEAD (linked worktree unborn HEAD).
 	if sym, headTarget, err := s.IsSymbolicRef(ctx, "HEAD"); err != nil {
 		return err
-	} else if sym && headTarget == archive.ArchiveRef {
-		return fmt.Errorf("%w: repository HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
+	} else if sym && headTarget == ref {
+		return fmt.Errorf("%w: repository HEAD targets %s", ErrBranchCheckedOut, ref)
 	}
 	if s.GitDir != s.CommonDir {
 		out, wtErr := s.runWithWorktree(ctx, s.GitDir, "symbolic-ref", "-q", "HEAD")
 		if wtErr == nil {
-			if strings.TrimSpace(string(out)) == archive.ArchiveRef {
-				return fmt.Errorf("%w: worktree HEAD targets %s", ErrBranchCheckedOut, archive.ArchiveRef)
+			if strings.TrimSpace(string(out)) == ref {
+				return fmt.Errorf("%w: worktree HEAD targets %s", ErrBranchCheckedOut, ref)
 			}
 		} else {
 			var exitErr *exec.ExitError
@@ -124,8 +125,8 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 		return err
 	}
 	for _, wt := range wts {
-		if wt.Branch == archive.ArchiveRef {
-			return fmt.Errorf("%w: worktree %s has %s checked out", ErrBranchCheckedOut, wt.Path, archive.ArchiveRef)
+		if wt.Branch == ref {
+			return fmt.Errorf("%w: worktree %s has %s checked out", ErrBranchCheckedOut, wt.Path, ref)
 		}
 		if wt.Path == "" {
 			continue
@@ -133,8 +134,8 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 		// Double-check unborn HEAD inside linked worktree when porcelain omits branch.
 		out, wtErr := s.runInRepo(ctx, "-C", wt.Path, "symbolic-ref", "-q", "HEAD")
 		if wtErr == nil {
-			if strings.TrimSpace(string(out)) == archive.ArchiveRef {
-				return fmt.Errorf("%w: worktree %s HEAD targets %s", ErrBranchCheckedOut, wt.Path, archive.ArchiveRef)
+			if strings.TrimSpace(string(out)) == ref {
+				return fmt.Errorf("%w: worktree %s HEAD targets %s", ErrBranchCheckedOut, wt.Path, ref)
 			}
 		} else {
 			var exitErr *exec.ExitError
@@ -193,7 +194,7 @@ func (s *Store) verifyAncestryChain(ctx context.Context, tipOID string, allowNam
 	// and is not itself the archive branch, which allows read-only Verify on archive-only checkouts).
 	headIsArchive := false
 	if sym, target, symErr := s.IsSymbolicRef(ctx, "HEAD"); symErr == nil && sym {
-		headIsArchive = target == archive.ArchiveRef
+		headIsArchive = target == archive.ArchiveRef && s.ArchiveRef() == archive.ArchiveRef
 		if allowNamedHead && !headIsArchive && isArchiveStatusBranch(archiveStatusBranch(target, nil)) {
 			m, err := s.ReadManifest(ctx, "HEAD")
 			headIsArchive = err == nil && archive.ValidateManifest(m) == nil
@@ -258,7 +259,6 @@ func (s *Store) IsAncestor(ctx context.Context, ancestor, descendant string) (bo
 
 // DiscoverRemoteArchives validates cached tracking refs for the selected branch.
 func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCandidate, error) {
-	archiveBranch := strings.TrimPrefix(archive.ArchiveRef, localStatusPrefix)
 	out, err := s.run(ctx, nil, nil, "remote")
 	if err != nil {
 		return nil, err
@@ -271,13 +271,13 @@ func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCand
 	tips := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		ref, oid, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t")
-		if ok && archiveStatusBranch(ref, remotes) == archiveBranch {
+		if ok && archiveStatusBranch(ref, remotes) == s.archiveBranch {
 			tips[ref] = oid
 		}
 	}
 	// Enumeration omits dangling symbolic refs. Probe exact refs for configured remotes.
 	for _, remote := range remotes {
-		ref := trackingStatusPrefix + remote + "/" + archiveBranch
+		ref := trackingStatusPrefix + remote + "/" + s.archiveBranch
 		if _, ok := tips[ref]; !ok {
 			tips[ref] = ""
 		}
@@ -314,8 +314,7 @@ func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCand
 	return candidates, nil
 }
 
-// CheckOriginCompatibility enforces repository identity binding across archive commits.
-func CheckOriginCompatibility(existing, candidate archive.Origin, allowOwnerOrVisChange bool) error {
+func checkOriginIdentity(existing, candidate archive.Origin) error {
 	if existing.Provider != candidate.Provider || existing.Instance != candidate.Instance {
 		return fmt.Errorf("%w: provider/instance %s/%s != %s/%s",
 			ErrOriginMismatch, existing.Provider, existing.Instance, candidate.Provider, candidate.Instance)
@@ -323,6 +322,14 @@ func CheckOriginCompatibility(existing, candidate archive.Origin, allowOwnerOrVi
 	if existing.RepositoryID != candidate.RepositoryID {
 		return fmt.Errorf("%w: repository_id %s != %s (slug %s -> %s)",
 			ErrOriginMismatch, existing.RepositoryID, candidate.RepositoryID, existing.Slug, candidate.Slug)
+	}
+	return nil
+}
+
+// CheckOriginCompatibility enforces repository identity binding across archive commits.
+func CheckOriginCompatibility(existing, candidate archive.Origin, allowOwnerOrVisChange bool) error {
+	if err := checkOriginIdentity(existing, candidate); err != nil {
+		return err
 	}
 	if existing.OwnerID != candidate.OwnerID && !allowOwnerOrVisChange {
 		return fmt.Errorf("%w: owner_id changed from %s to %s",

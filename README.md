@@ -1,6 +1,6 @@
 # Hypomnema
 
-Keep GitHub.com issues and pull request discussions with the repository they belong to. Hypomnema preserves issue and pull request comments, submitted reviews, inline review comments, labels, and milestones on a local Git branch called `forge-history`. Read Markdown transcripts offline or search the JSON records with Git.
+Keep GitHub.com issues and pull request discussions with the repository they belong to. Hypomnema preserves issue and pull request comments, submitted reviews, inline review comments, labels, and milestones on a local Git branch that defaults to `forge-history`. Read Markdown transcripts offline or search the JSON records with Git.
 
 The archive has its own history. You can create and update it from your current branch without checking out `forge-history`.
 
@@ -43,6 +43,16 @@ git show forge-history:README.md
 ## Update or browse the archive
 
 Use `git forge sync` to collect recent changes. Run `git forge sync --full` periodically to revisit every pull request's reviews and check previously archived records missing from the current scan.
+
+To collect discussions from a replacement repository or mirror, choose a separate archive name. This example uses a Git remote named `replacement`.
+
+```sh
+git forge archive --archive-name replacement --remote replacement --acknowledge-disclosure
+git forge sync --archive-name replacement --remote replacement
+git forge verify --ref refs/heads/forge-history-replacement
+```
+
+Each branch keeps its own GitHub repository ID and capture history. The verify command also works from an archive-only checkout of the named branch. Use the same name on every update. Changing a Git remote does not change the selected archive branch.
 
 Use `git forge status --all` to inventory archive refs before moving them. Use `git forge status --ref <full-ref>` to check a single archive. Tracking refs show cached Git state. Status validates manifest metadata. The inventory includes the last capture window and coverage for each readable tip.
 

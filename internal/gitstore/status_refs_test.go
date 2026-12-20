@@ -213,7 +213,7 @@ func TestOfflineSelectionRejectsSymbolicCycles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ref := range []string{"refs/tags/cycle", "refs/remotes/unconfigured/forge-history", archive.ArchiveRef} {
+	for _, ref := range []string{"refs/tags/cycle", "refs/remotes/unconfigured/forge-history", "refs/heads/forge-history-mirror", archive.ArchiveRef} {
 		runGitTest(t, dir, env, "symbolic-ref", ref, ref)
 		if _, _, err := s.SelectArchiveRef(ctx, ref); !errors.Is(err, ErrSymbolicRef) {
 			t.Errorf("select %s: %v", ref, err)

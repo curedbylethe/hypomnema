@@ -29,6 +29,7 @@ type PublishOptions struct {
 
 // PublishResult summarizes the outcome of a snapshot publication transaction.
 type PublishResult struct {
+	Ref              string   `json:"ref"`
 	TipOID           string   `json:"tip_oid"`
 	ParentOID        string   `json:"parent_oid"`
 	TreeOID          string   `json:"tree_oid"`
@@ -54,9 +55,9 @@ func (e *PublishError) Error() string { return e.Err.Error() }
 func (e *PublishError) Unwrap() error { return e.Err }
 
 // Publish validates snap, constructs an incremental Git tree, commits it on the independent
-// orphan forge-history branch, and publishes via an atomic conditional update-ref transaction.
+// orphan archive branch, and publishes via an atomic conditional update-ref transaction.
 func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts PublishOptions) (PublishResult, error) {
-	var res PublishResult
+	res := PublishResult{Ref: s.ArchiveRef()}
 
 	// 1. Validate snapshot and render canonical tree in memory before touching Git objects.
 	files, err := archive.RenderTree(snap)
@@ -68,7 +69,7 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 	if err := s.CheckBranchOwnership(ctx); err != nil {
 		return res, err
 	}
-	localTip, hasLocal, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
+	localTip, hasLocal, err := s.ResolveRefStrict(ctx, s.ArchiveRef())
 	if err != nil {
 		return res, err
 	}
@@ -79,7 +80,6 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 
 	parentOID := ""
 	parentTreeOID := ""
-	var existingOrigin *archive.Origin
 
 	if hasLocal {
 		if _, _, err := s.VerifyAncestryChain(ctx, localTip); err != nil {
@@ -120,7 +120,7 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 				return res, fmt.Errorf("%w: archive tip moved from %s to <uninitialized> during collection", ErrConcurrentModification, *opts.ExpectedParentOID)
 			}
 			if !opts.AcknowledgeDisclosure {
-				return res, fmt.Errorf("%w: first write creates local branch %s; subsequent broad pushes or mirrors may expose archive history (pass --acknowledge-disclosure)", ErrDisclosureNotAcknowledged, archive.ArchiveRef)
+				return res, fmt.Errorf("%w: first write creates local branch %s; subsequent broad pushes or mirrors may expose archive history (pass --acknowledge-disclosure)", ErrDisclosureNotAcknowledged, s.ArchiveRef())
 			}
 			res.Initialized = true
 		}
@@ -141,9 +141,15 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 		if err != nil {
 			return res, err
 		}
-		existingOrigin = &parentManifest.Origin
-		if err := CheckOriginCompatibility(*existingOrigin, snap.Manifest.Origin, opts.AllowOwnerOrVisibilityChange); err != nil {
+		if err := CheckOriginCompatibility(parentManifest.Origin, snap.Manifest.Origin, opts.AllowOwnerOrVisibilityChange); err != nil {
 			return res, err
+		}
+		if hasLocal {
+			for _, candidate := range remoteCandidates {
+				if err := checkOriginIdentity(parentManifest.Origin, candidate.Origin); err != nil {
+					return res, fmt.Errorf("remote archive %s: %w", candidate.Ref, err)
+				}
+			}
 		}
 		oldFiles, err := s.ReadTreeBlobs(ctx, parentOID)
 		if err != nil {
@@ -251,6 +257,11 @@ func (s *Store) selectCompatibleRemoteTip(ctx context.Context, candidates []Remo
 			}
 		}
 		if allAnc {
+			for _, other := range candidates {
+				if err := checkOriginIdentity(c.Origin, other.Origin); err != nil {
+					return RemoteArchiveCandidate{}, fmt.Errorf("remote archive %s: %w", other.Ref, err)
+				}
+			}
 			return c, nil
 		}
 	}
@@ -279,6 +290,9 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 	if err != nil {
 		return newPublishError(ctx, err, false, true, "")
 	}
+	// EOF lets Git release prepared ref locks before cancellation escalates to a kill.
+	cmd.Cancel = stdin.Close
+	cmd.WaitDelay = refRecoveryTimeout
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		stdin.Close()
@@ -322,9 +336,9 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 
 	var updateLine string
 	if expectedOld == "" {
-		updateLine = fmt.Sprintf("create %s %s\n", archive.ArchiveRef, newOID)
+		updateLine = fmt.Sprintf("create %s %s\n", s.ArchiveRef(), newOID)
 	} else {
-		updateLine = fmt.Sprintf("update %s %s %s\n", archive.ArchiveRef, newOID, expectedOld)
+		updateLine = fmt.Sprintf("update %s %s %s\n", s.ArchiveRef(), newOID, expectedOld)
 	}
 	if _, err := io.WriteString(stdin, updateLine+"prepare\n"); err != nil {
 		return newPublishError(ctx, abortAndWait(err), false, true, "")
@@ -350,6 +364,10 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return newPublishError(ctx, abortAndWait(err), false, true, "")
+	}
+
 	if _, err := io.WriteString(stdin, "commit\n"); err != nil {
 		_ = stdin.Close()
 		_ = cmd.Wait()
@@ -368,12 +386,12 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 
 	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refRecoveryTimeout)
 	defer cancel()
-	actual, ok, err := s.ResolveRefStrict(verifyCtx, archive.ArchiveRef)
+	actual, ok, err := s.ResolveRefStrict(verifyCtx, s.ArchiveRef())
 	if err != nil {
 		return newPublishError(ctx, err, false, false, "")
 	}
 	if !ok || actual != newOID {
-		return newPublishError(ctx, fmt.Errorf("%w: expected %s to resolve to %s, got %q (exists=%t)", ErrConcurrentModification, archive.ArchiveRef, newOID, actual, ok), false, false, "")
+		return newPublishError(ctx, fmt.Errorf("%w: expected %s to resolve to %s, got %q (exists=%t)", ErrConcurrentModification, s.ArchiveRef(), newOID, actual, ok), false, false, "")
 	}
 	if ctx.Err() != nil {
 		return newPublishError(ctx, ctx.Err(), true, false, actual)
@@ -397,7 +415,7 @@ func (s *Store) handleLostCommitAck(ctx context.Context, expectedOld, newOID str
 }
 
 func (s *Store) classifyRefAfterLostAck(ctx context.Context, expectedOld, newOID string) (committed, unchanged bool, tip string) {
-	actual, ok, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
+	actual, ok, err := s.ResolveRefStrict(ctx, s.ArchiveRef())
 	if err != nil {
 		return false, false, ""
 	}
@@ -432,7 +450,7 @@ func classifyRefTxError(err error, stderr string) error {
 	}
 	msg := strings.ToLower(wrapped.Error())
 	switch {
-	case strings.Contains(msg, "hook declined") || strings.Contains(msg, "reference-transaction"):
+	case strings.Contains(msg, "hook declined") || strings.Contains(msg, "ref updates aborted by hook") || strings.Contains(msg, "reference-transaction"):
 		return fmt.Errorf("%w: %w", ErrHookRejected, wrapped)
 	case strings.Contains(msg, ".lock"):
 		return fmt.Errorf("%w: %w", ErrLockContention, wrapped)

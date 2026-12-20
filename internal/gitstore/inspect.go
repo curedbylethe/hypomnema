@@ -82,8 +82,8 @@ func summarizeCoverageMeta(coverage map[string]archive.FamilyCoverage, unconfirm
 	return excluded, byReason
 }
 
-// SelectArchiveRef resolves the ref to inspect: explicit refOverride if given, else local
-// refs/heads/forge-history, else a single discovered remote-tracking archive ref.
+// SelectArchiveRef resolves the ref to inspect: explicit refOverride if given, else the selected local
+// archive branch or a compatible tip on the corresponding remote-tracking refs.
 func (s *Store) SelectArchiveRef(ctx context.Context, refOverride string) (ref string, oid string, err error) {
 	if refOverride != "" {
 		if isSym, target, symErr := s.directSymbolicRef(ctx, refOverride); symErr != nil {
@@ -101,15 +101,15 @@ func (s *Store) SelectArchiveRef(ctx context.Context, refOverride string) (ref s
 		return refOverride, id, nil
 	}
 
-	if isSym, target, err := s.directSymbolicRef(ctx, archive.ArchiveRef); err != nil {
+	if isSym, target, err := s.directSymbolicRef(ctx, s.ArchiveRef()); err != nil {
 		return "", "", err
 	} else if isSym {
-		return "", "", fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
+		return "", "", fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, s.ArchiveRef(), target)
 	}
-	if id, ok, err := s.ResolveRefStrict(ctx, archive.ArchiveRef); err != nil {
+	if id, ok, err := s.ResolveRefStrict(ctx, s.ArchiveRef()); err != nil {
 		return "", "", err
 	} else if ok {
-		return archive.ArchiveRef, id, nil
+		return s.ArchiveRef(), id, nil
 	}
 
 	remotes, err := s.DiscoverRemoteArchives(ctx)
@@ -126,7 +126,7 @@ func (s *Store) SelectArchiveRef(ctx context.Context, refOverride string) (ref s
 		}
 		return winner.Ref, winner.OID, nil
 	}
-	return archive.ArchiveRef, "", nil
+	return s.ArchiveRef(), "", nil
 }
 
 // Status produces an offline summary without modifying the repository.
@@ -134,7 +134,7 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	rep := &StatusReport{
 		RepoDir:     s.RepoDir,
 		CommonDir:   s.CommonDir,
-		TargetRef:   archive.ArchiveRef,
+		TargetRef:   s.ArchiveRef(),
 		ActiveHooks: s.DetectReferenceTransactionHooks(ctx),
 	}
 
@@ -143,12 +143,12 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	}
 	rep.PushRisks = s.InspectPushRisks(ctx)
 
-	if isSym, target, symErr := s.directSymbolicRef(ctx, archive.ArchiveRef); symErr != nil {
+	if isSym, target, symErr := s.directSymbolicRef(ctx, s.ArchiveRef()); symErr != nil {
 		return rep, symErr
 	} else if isSym {
-		return rep, fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
+		return rep, fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, s.ArchiveRef(), target)
 	}
-	localTip, hasLocal, err := s.ResolveRefStrict(ctx, archive.ArchiveRef)
+	localTip, hasLocal, err := s.ResolveRefStrict(ctx, s.ArchiveRef())
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (rep *StatusReport) setManifest(m *archive.Manifest) {
 // coverage/completeness metadata separately.
 func (s *Store) Verify(ctx context.Context, refOverride string) (*VerifyReport, error) {
 	rep := &VerifyReport{
-		Ref:         archive.ArchiveRef,
+		Ref:         s.ArchiveRef(),
 		IntegrityOK: false,
 	}
 
@@ -254,7 +254,7 @@ func (s *Store) Verify(ctx context.Context, refOverride string) (*VerifyReport, 
 	}
 
 	// Verify full ancestry chain (0-parent root, 1-parent linear chain, disjoint from source HEAD).
-	rootOID, count, ancErr := s.VerifyAncestryChain(ctx, oid)
+	rootOID, count, ancErr := s.verifyAncestryChain(ctx, oid, true)
 	if ancErr != nil {
 		rep.IntegrityErrors = append(rep.IntegrityErrors, ancErr.Error())
 	} else {
