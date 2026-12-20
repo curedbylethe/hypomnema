@@ -211,8 +211,11 @@ func TestE2EFailureRecoveryCancellationAndStorageHazards(t *testing.T) {
 	if err := os.WriteFile(tokFile, []byte("mock-ro-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_, _ = runCmd(t, dir, gitEnv, "git", "config", "remote.origin.mirror", "true")
 	if code, _, errOut := invoke("archive", "--repo-dir", dir, "--acknowledge-disclosure", "--token-file", tokFile); code != 0 {
 		t.Fatalf("baseline archive failed: code=%d stderr=%s", code, errOut)
+	} else if !strings.Contains(errOut, "push-risk [mirror_remote]") {
+		t.Fatalf("expected pre-write push-risk disclosure with --acknowledge-disclosure, got stderr=%s", errOut)
 	}
 	srcBefore := captureE2ESourceState(t, dir, gitEnv)
 	tipBefore, _ := runCmd(t, dir, gitEnv, "git", "rev-parse", archive.ArchiveRef)

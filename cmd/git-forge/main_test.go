@@ -435,6 +435,9 @@ func TestCLIHelpFlagsDisclosureAndHints(t *testing.T) {
 	if code := runWithConfig([]string{"snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--acknowledge-disclosure"}, cliConfig{}, &out, &errBuf); code != 0 {
 		t.Fatalf("snapshot import failed: code=%d stderr=%s", code, errBuf.String())
 	}
+	if !strings.Contains(errBuf.String(), "push-risk [mirror_remote]") {
+		t.Fatalf("expected pre-write push-risk disclosure even with --acknowledge-disclosure, got stderr=%s", errBuf.String())
+	}
 	if !strings.Contains(errBuf.String(), "disclosure: created local orphan branch") {
 		t.Fatalf("expected post-init disclosure reminder, got stderr=%s", errBuf.String())
 	}

@@ -481,8 +481,8 @@ func cmdArchive(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "archive error: archive already exists at %s (%s); use 'git forge sync' or 'git forge sync --full'\n", existingRef, existingOID)
 		return 1
 	}
+	printDisclosureWarning(stderr, st, ctx)
 	if !*ack {
-		printDisclosureWarning(stderr, st, ctx)
 		return emitCLIError(stderr, "archive", gitstore.ErrDisclosureNotAcknowledged, "", "")
 	}
 
@@ -1165,10 +1165,8 @@ func cmdSnapshot(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return emitCLIError(stderr, "snapshot import", err, "", "")
 	}
-	if !*ack {
-		if existingRef, existingOID, selErr := st.SelectArchiveRef(ctx, ""); selErr == nil && existingOID == "" && existingRef == archive.ArchiveRef {
-			printDisclosureWarning(stderr, st, ctx)
-		}
+	if existingRef, existingOID, selErr := st.SelectArchiveRef(ctx, ""); selErr == nil && existingOID == "" && existingRef == archive.ArchiveRef {
+		printDisclosureWarning(stderr, st, ctx)
 	}
 	res, err := st.Publish(ctx, snap, gitstore.PublishOptions{
 		AcknowledgeDisclosure:        *ack,

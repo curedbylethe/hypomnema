@@ -2,7 +2,7 @@
 
 ## D-1: In-repository orphan `forge-history` branch
 
-- **Decision:** Store archive history on an independent orphan branch `refs/heads/forge-history` inside the source Git repository (0-parent root, 1-parent linear chain). Require explicit `--acknowledge-disclosure` before creating a new root.
+- **Decision:** Store archive history on an independent orphan branch `refs/heads/forge-history` inside the source Git repository (0-parent root, 1-parent linear chain). Require explicit `--acknowledge-disclosure` before creating a new root, and print disclosure and push-risk warnings before the first write even when the flag is supplied.
 - **Rejected alternatives:**
   - Separate private bare Git store per source: breaks portability alongside source history and ordinary clones.
   - Custom `refs/forge/history` namespace: complicates ordinary browsing and cloning while still traveling on mirrors and `git bundle --all`.
