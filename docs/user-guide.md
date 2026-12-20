@@ -16,7 +16,7 @@ Other tools use the name `git-forge`. Before installing, run `command -v git-for
 
 ### Install with Homebrew
 
-Once the v0.1.0 formula is published, run on macOS or Linux:
+Run on macOS or Linux:
 
 ```sh
 brew install curedbylethe/tap/hypomnema
@@ -40,7 +40,7 @@ Download the archive for your platform and `SHA256SUMS` from [GitHub Releases](h
 On macOS or Linux, set `archive` to the filename you downloaded. Check the matching entry and extract only if verification succeeds.
 
 ```sh
-archive=hypomnema-v0.1.0-darwin-arm64.tar.gz
+archive=hypomnema-v0.2.0-darwin-arm64.tar.gz
 awk -v file="$archive" '$2 == file { print }' SHA256SUMS |
   shasum -a 256 -c - &&
   tar -xzf "$archive"
@@ -49,7 +49,7 @@ awk -v file="$archive" '$2 == file { print }' SHA256SUMS |
 On Linux, use `sha256sum -c -` if `shasum` is unavailable. On Windows, use PowerShell:
 
 ```powershell
-$archive = 'hypomnema-v0.1.0-windows-amd64.zip'
+$archive = 'hypomnema-v0.2.0-windows-amd64.zip'
 $entry = Get-Content SHA256SUMS | Where-Object { ($_ -split '\s+', 2)[1] -eq $archive }
 if (!$entry -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne ($entry -split '\s+')[0]) {
     throw 'Archive checksum verification failed'
@@ -57,7 +57,7 @@ if (!$entry -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne ($entry -spli
 Expand-Archive $archive
 ```
 
-Move the extracted `git-forge` or `git-forge.exe` to a directory on `PATH`. Run `git forge --version` and check for the prefix `hypomnema git-forge v0.1.0`.
+Move the extracted `git-forge` or `git-forge.exe` to a directory on `PATH`. Run `git forge --version` and check that it reports the version you downloaded.
 
 ### Build from source
 
@@ -67,7 +67,7 @@ From a checkout of [Hypomnema](https://github.com/curedbylethe/hypomnema), run:
 go build -o git-forge ./cmd/git-forge
 ```
 
-On Windows use `-o git-forge.exe`. Move the binary to a directory on `PATH`, or invoke it by its full path. The default source build reports `hypomnema git-forge v0.1.0-dev (format v1)`.
+On Windows use `-o git-forge.exe`. Move the binary to a directory on `PATH`, or invoke it by its full path. A source build without release metadata reports a version ending in `-dev`.
 
 ---
 
@@ -336,7 +336,7 @@ git push --no-follow-tags origin refs/heads/forge-history:refs/heads/forge-histo
 - Running `git forge sync` inside the clone continues `refs/remotes/origin/forge-history` into local `refs/heads/forge-history` **without creating a second orphan root**.
 - If local and remote-tracking tips diverge (`diverged` or `remotes_diverged`), or if local is behind (`local_behind`), Hypomnema stops before spending API quota. Reconcile manually before retrying.
 - Shallow clones fail `git forge verify` (`Shallow: true`) because full archive history portability cannot be confirmed. Single-branch clones may omit `forge-history`; fetch it explicitly with `git fetch origin refs/heads/forge-history:refs/remotes/origin/forge-history` before running `archive` so you do not create a second root.
-- For v0.1.0, designate a single writer clone at a time.
+- Designate a single writer clone per archive.
 
 
 ### Migration and offline recovery

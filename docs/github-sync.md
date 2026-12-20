@@ -64,4 +64,4 @@ Before a fork detaches or a repository moves, reconcile each still-accessible Gi
 - GitHub REST offers no shared snapshot token across endpoints (`non_atomic_remote_scan`).
 - Edit history backfill and GraphQL review thread resolution are not captured (`no_edit_backfill`, `no_thread_resolution`).
 - Incremental deltas do not revisit untouched PR reviews until `git forge sync --full` runs (`partial_review_coverage_since_last_full`).
-- v0.1.0 omits full pull request patches, restoration to a live forge, and resumable multi-window staging. Inline review comments can include diff hunks.
+- The collector omits full pull request patches, restoration to a live forge, and resumable multi-window staging. Inline review comments can include diff hunks.

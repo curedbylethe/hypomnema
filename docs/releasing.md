@@ -1,6 +1,6 @@
 # Releasing Hypomnema
 
-This document describes reproducible release builds, cross-platform distribution, CI validation, and the v0.1.0 release checklist.
+This document covers reproducible release builds, cross-platform distribution, CI validation, and Homebrew publication.
 
 ## Supported release targets
 
@@ -22,8 +22,8 @@ Run from a clean checkout at the target commit:
 
 ```sh
 commit=$(git rev-parse HEAD)
-go run scripts/build-release.go --version v0.1.0 --commit "$commit" --out /tmp/hypomnema-dist-a
-go run scripts/build-release.go --version v0.1.0 --commit "$commit" --out /tmp/hypomnema-dist-b
+go run scripts/build-release.go --version v0.2.0 --commit "$commit" --out /tmp/hypomnema-dist-a
+go run scripts/build-release.go --version v0.2.0 --commit "$commit" --out /tmp/hypomnema-dist-b
 diff -u /tmp/hypomnema-dist-a/SHA256SUMS /tmp/hypomnema-dist-b/SHA256SUMS
 ```
 
@@ -38,7 +38,7 @@ Verify version reporting on the extracted local binary:
 
 ```sh
 ./git-forge --version
-# hypomnema git-forge v0.1.0 (format v1, commit <12-char-sha>)
+# hypomnema git-forge v0.2.0 (format v1, commit <12-char-sha>)
 ```
 
 ## CI and release workflows
@@ -52,17 +52,18 @@ Verify version reporting on the extracted local binary:
   - Builds all five archives twice and verifies identical `SHA256SUMS`.
   - Uploads release artifacts and creates a GitHub Release only on tag pushes.
 
-## v0.1.0 release checklist
+## Release checklist
 
-Run these checks on the final release commit before tagging `v0.1.0`:
+Run these checks on the final release commit on `main`:
 
 - [ ] Offline gate passes: `go test -race -count=1 ./... && go vet ./...`.
 - [ ] Zero third-party Go dependencies confirmed (`go list -m all`).
 - [ ] Reproducible build verified across two clean output directories with identical `SHA256SUMS`.
 - [ ] Live acceptance measurements verified for baseline, incremental sync, full reconciliation, archive sizing, offline discovery, and clone portability.
-- [ ] Review the final release changes.
+- [ ] Review the final release changes, including the changelog and installation examples.
 - [ ] Check that the release archives contain `LICENSE`, `NOTICE`, and the Markdown files linked from the README.
-- [ ] Tag `v0.1.0` only after explicit maintainer approval.
+- [ ] Tag the verified commit only after explicit maintainer approval.
+- [ ] After publication, download the release assets, check them against `SHA256SUMS`, and use the changelog entry as the release notes.
 
 For a bounded live check, run the following command against the default public repository or set `HYPOMNEMA_LIVE_REPO` to another small public repository. The test makes read-only GitHub requests and writes to a temporary Git repository.
 
@@ -76,5 +77,6 @@ The [Homebrew tap](https://github.com/curedbylethe/homebrew-tap) builds Hypomnem
 
 1. Wait for the tag and release to appear on [GitHub Releases](https://github.com/curedbylethe/hypomnema/releases). Check that all five binaries and `SHA256SUMS` appear in the release assets.
 2. Download the exact source tarball from the URL in `Formula/hypomnema.rb` and set the formula's `sha256` to that file's SHA-256 digest. The binary archives have different digests.
-3. Run the tap's CI and confirm the formula builds and passes its test before merging the tap change.
-4. From a separate installation, run `brew install curedbylethe/tap/hypomnema` and check that `git forge --version` reports the release version.
+3. Remove the old bottle block from the formula update. Open a pull request in the tap and wait for its test-bot jobs to pass.
+4. Use the tap's `brew pr-pull` workflow to merge the formula and publish the new bottles. Check that the tap's `main` has the new source version and that the bottle assets match the formula's checksums.
+5. From a separate installation, run `brew install curedbylethe/tap/hypomnema` and check that `git forge --version` reports the release version.

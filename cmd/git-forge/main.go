@@ -22,7 +22,7 @@ import (
 
 // Build metadata overridable at build time via -ldflags.
 var (
-	version   = "v0.1.0-dev"
+	version   = "v0.2.0-dev"
 	commit    = ""
 	buildDate = ""
 )

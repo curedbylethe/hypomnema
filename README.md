@@ -13,7 +13,7 @@ command -v git-forge
 git config --get alias.forge
 ```
 
-On macOS or Linux with Homebrew, install from the tap once the v0.1.0 formula is published.
+On macOS or Linux with Homebrew, install from the tap.
 
 ```sh
 brew install curedbylethe/tap/hypomnema
@@ -58,7 +58,7 @@ Use `git forge status --all` to inventory archive refs before moving them. Use `
 
 Use `git forge inspect list` to find items offline, then `git forge inspect issue <number>` or `git forge inspect pr <number>` to read one. You can also [browse and search with plain Git](docs/user-guide.md#5-offline-inspection-and-independent-discovery).
 
-v0.1.0 supports GitHub.com and archives the discussion and review data visible to your account. See [coverage and limitations](docs/github-sync.md#remaining-limitations) and [how to share an archive intentionally](docs/user-guide.md#7-disclosure-intentional-publication-and-clone-portability).
+Hypomnema supports GitHub.com and archives the discussion and review data visible to your account. See [coverage and limitations](docs/github-sync.md#remaining-limitations) and [how to share an archive intentionally](docs/user-guide.md#7-disclosure-intentional-publication-and-clone-portability).
 
 ## Documentation
 
