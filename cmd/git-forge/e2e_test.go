@@ -629,7 +629,8 @@ func TestE2EIndependentNamedArchives(t *testing.T) {
 	git("config", "remote.origin.push", named+":"+named)
 	oldState = captureE2ESourceState(t, dir, env)
 	_, errOut := invoke(0, "archive", "--archive-name", "replacement", "--acknowledge-disclosure")
-	if !strings.Contains(errOut, "explicit_archive_push_refspec") || !strings.Contains(errOut, named) {
+	if !strings.Contains(errOut, "explicit_archive_push_refspec") ||
+		!strings.Contains(errOut, "created local orphan branch "+named) {
 		t.Fatalf("selected push risk not reported: %s", errOut)
 	}
 
@@ -660,6 +661,22 @@ func TestE2EIndependentNamedArchives(t *testing.T) {
 	invoke(1, "archive", "--archive-name", "replacement", "--acknowledge-disclosure")
 
 	m.mu.Lock()
+	m.serverTime = m.serverTime.Add(5 * time.Minute)
+	m.mu.Unlock()
+	invoke(0, "sync", "--archive-name", "replacement")
+	incrementalOID := git("rev-parse", named)
+	if git("rev-parse", named+"^") != baseOID {
+		t.Fatal("incremental sync did not update the selected branch")
+	}
+	for _, cmd := range []string{"status", "verify"} {
+		out, _ := invoke(0, cmd, "--ref", named)
+		if !strings.Contains(out, "run a full sync with the archive and source selections") ||
+			strings.Contains(out, "'git forge sync --full'") {
+			t.Fatalf("%s gave unsafe freshness guidance: %s", cmd, out)
+		}
+	}
+
+	m.mu.Lock()
 	m.serverTime = m.serverTime.Add(10 * time.Minute)
 	m.slug = "acme/renamed"
 	m.ownerID = "888"
@@ -669,7 +686,7 @@ func TestE2EIndependentNamedArchives(t *testing.T) {
 	}
 	invoke(0, "sync", "--full", "--archive-name", "replacement", "--allow-owner-change")
 	_, syncedOID, synced, err := namedStore.LoadSnapshot(ctx, "")
-	if err != nil || git("rev-parse", named+"^") != baseOID ||
+	if err != nil || git("rev-parse", named+"^") != incrementalOID ||
 		synced.Manifest.Origin.Slug != "acme/renamed" || len(synced.Manifest.Origin.Aliases) != 1 ||
 		synced.Manifest.Origin.Aliases[0] != "acme/widget" {
 		t.Fatalf("same-ID move did not retain selected origin history: %v", err)

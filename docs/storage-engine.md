@@ -38,7 +38,7 @@ Before writing, `Publish` verifies:
   - If a compatible tracking tip exists for the selected branch, `sync` continues that history. `archive` requires an unused target.
   - If remote-tracking archive tips diverge, publication stops.
   - If no matching local or tracking archive exists, `--acknowledge-disclosure` is required before creating the root commit.
-- When a local branch exists, writes stop if local history is behind or diverged from any tracking tip with the same branch name. Symbolic tracking refs for that branch are rejected, including dangling refs at configured remotes.
+- When a local branch exists, writes stop if local history is behind or diverged from any tracking tip with the same branch name. Symbolic tracking refs for that branch are rejected, including dangling refs at configured remotes. These checks use the cached tracking refs observed before the local ref transaction. A concurrent Git fetch can update that cache.
 
 ## Incremental tree construction and atomic ref transaction
 

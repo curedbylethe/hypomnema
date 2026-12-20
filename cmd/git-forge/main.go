@@ -305,7 +305,7 @@ var limitationDescriptions = map[string]string{
 	"non_atomic_remote_scan":                  "GitHub REST has no shared snapshot token across endpoints.",
 	"no_edit_backfill":                        "Historical comment/body edits made between runs are not backfilled.",
 	"no_thread_resolution":                    "REST does not expose GraphQL review-thread resolution state.",
-	"partial_review_coverage_since_last_full": "Incremental sync only refreshed reviews on affected PRs; run 'git forge sync --full'.",
+	"partial_review_coverage_since_last_full": "Incremental sync refreshed reviews on affected PRs only. Run a full sync with the archive and source selections for this history.",
 	"provider_comment_count_discrepancy":      "GitHub reported a higher issue comment count than both /comments and /timeline exposed (e.g., hidden or deleted comments).",
 }
 
@@ -765,7 +765,7 @@ func printCommandSummary(s commandSummary, stdout, stderr io.Writer, asJSON bool
 	}
 	fmt.Fprintf(stdout, "Unconfirmed: %d\n", s.Unconfirmed)
 	if s.Publish.Initialized {
-		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", archive.ArchiveRef)
+		fmt.Fprintf(stderr, "disclosure: created local orphan branch %s (no Git network writes performed). Future broad pushes or mirrors may publish this history.\n", s.Publish.Ref)
 	}
 	for _, w := range s.Publish.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
@@ -929,7 +929,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, formatCoverageLine(fam, cov))
 		}
 		if needsFullFreshnessHint(rep.Coverage) {
-			fmt.Fprintln(stdout, "  Freshness:  incremental coverage present; run 'git forge sync --full' periodically to reconcile untouched reviews and absent records")
+			fmt.Fprintln(stdout, "  Freshness:  incremental coverage present; run a full sync with the archive and source selections for this history")
 		}
 		fmt.Fprintln(stdout, "  Offline:    local and remote-tracking refs cannot verify remote freshness without syncing")
 	}
@@ -1097,7 +1097,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, formatCoverageLine(fam, cov))
 	}
 	if needsFullFreshnessHint(rep.Coverage) {
-		fmt.Fprintln(stdout, "  Freshness:   incremental coverage present; run 'git forge sync --full' periodically")
+		fmt.Fprintln(stdout, "  Freshness:   incremental coverage present; run a full sync with the archive and source selections for this history")
 	}
 	fmt.Fprintln(stdout, "  Offline:     local and remote-tracking refs cannot verify remote freshness without syncing")
 

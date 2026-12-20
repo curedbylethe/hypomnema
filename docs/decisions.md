@@ -2,7 +2,7 @@
 
 ## D-1: In-repository orphan `forge-history` branch
 
-- **Decision:** Store archive history on an independent orphan branch inside the source Git repository (0-parent root, 1-parent linear chain). The default is `refs/heads/forge-history`. Require explicit `--acknowledge-disclosure` before creating a new root, and print disclosure and push-risk warnings before the first write even when the flag is supplied.
+- **Decision:** Store archive history on an independent orphan branch `refs/heads/forge-history` inside the source Git repository (0-parent root, 1-parent linear chain). Require explicit `--acknowledge-disclosure` before creating a new root, and print disclosure and push-risk warnings before the first write even when the flag is supplied.
 - **Rejected alternatives:**
   - Separate private bare Git store per source: breaks portability alongside source history and ordinary clones.
   - Custom `refs/forge/history` namespace: complicates ordinary browsing and cloning while still traveling on mirrors and `git bundle --all`.
@@ -40,7 +40,7 @@
 
 ## D-7: Pin `ExpectedParentOID` across long collection runs
 
-- **Decision:** Add `ExpectedParentOID *string` to `gitstore.PublishOptions` so callers pin the parent commit OID loaded before network collection (`""` requires an uninitialized archive) and fail closed with `ErrConcurrentModification` if the selected archive parent changes mid-run.
+- **Decision:** Add `ExpectedParentOID *string` to `gitstore.PublishOptions` so callers pin the parent commit OID loaded before network collection (`""` requires an uninitialized archive) and fail closed with `ErrConcurrentModification` if `refs/heads/forge-history` or remote tips advance mid-run.
 - **Rejected alternatives:** Resolving `localTip` solely inside `Publish()` (allows a slower writer to commit a stale merged snapshot on top of a newer commit, silently reverting records and checkpoints).
 - **Consequences:** Fixes an M1 optimistic-concurrency gap for long network crawls while keeping `nil` backward-compatible for single-shot offline imports.
 
@@ -89,7 +89,6 @@
 ## D-15: Offline inventory by ref and repository identity
 
 Explicit status compares local and cached tracking copies that share a branch name and the provider, instance, and repository ID. The inventory reports each tip independently. A branch name or slug can be reused by an unrelated repository, so neither is sufficient for comparison. Recording a shared inventory in an archive tree would couple independent histories.
-
 
 ## D-16: Explicit sibling branches for independent archive writes
 
