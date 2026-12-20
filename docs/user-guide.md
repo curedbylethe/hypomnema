@@ -112,7 +112,7 @@ Hypomnema pins every request to `X-GitHub-Api-Version: 2026-03-10` and performs 
 
 ### First-write disclosure
 
-The first local write requires `--acknowledge-disclosure`. If omitted, Hypomnema prints the disclosure warning plus any detected push-risk warnings for your repository and exits non-zero without creating any commit.
+Before the first local write, Hypomnema prints the disclosure warning plus any detected push-risk warnings for your repository. The first write requires `--acknowledge-disclosure`; if omitted, Hypomnema exits non-zero without creating any commit.
 
 ### Progress and cancellation
 
