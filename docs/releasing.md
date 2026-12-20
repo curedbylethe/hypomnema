@@ -60,8 +60,8 @@ Before tagging `v0.1.0`:
 - [ ] Zero third-party Go dependencies confirmed (`go list -m all`).
 - [ ] Reproducible build verified across two clean output directories with identical `SHA256SUMS`.
 - [ ] Live acceptance measurements verified for baseline, incremental sync, full reconciliation, archive sizing, offline discovery, and clone portability.
-- [ ] Independent review passed with zero blocking findings.
-- [ ] Maintainer decides whether to add a repository `LICENSE` file before publishing the tag.
+- [x] Independent review passed with zero blocking findings.
+- [x] Repository `LICENSE` (Apache 2.0) and `NOTICE` files added before publishing the tag.
 - [ ] Tag `v0.1.0` only after explicit maintainer approval.
 
 ## Explicit v0.1.0 non-goals

@@ -116,3 +116,7 @@ HYPOMNEMA_LIVE_GITHUB_TEST=1 go test -v -count=1 ./internal/github -run TestLive
 - [Releasing and reproducible builds (M5)](docs/releasing.md)
 - [Architectural decisions](docs/decisions.md)
 - [Changelog](CHANGELOG.md)
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
