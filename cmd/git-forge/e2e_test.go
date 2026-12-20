@@ -1016,6 +1016,26 @@ func TestE2ESelectedRefBackupLostOrMovedNameAndConflictRecovery(t *testing.T) {
 		t.Fatalf("existing ancestor copy changed during recovery restore: before=%s after=%s", ancestorTip, got)
 	}
 
+	// A dangling symbolic destination passes rev-parse --verify as "absent", but fetching
+	// onto it leaves the symbolic ref in place and writes its target branch.
+	dangling := filepath.Join(scratch, "dangling")
+	git(t, scratch, "init", "-b", "main", dangling)
+	const forgedTarget = "refs/heads/forged-target"
+	git(t, dangling, "symbolic-ref", archive.ArchiveRef, forgedTarget)
+	if out, err := runCmd(t, dangling, env, "git", "rev-parse", "--verify", archive.ArchiveRef); err == nil {
+		t.Fatalf("expected dangling symbolic ref to fail rev-parse --verify:\n%s", out)
+	}
+	if got := git(t, dangling, "symbolic-ref", "--quiet", archive.ArchiveRef); got != forgedTarget {
+		t.Fatalf("dangling symbolic destination resolved to %s, want %s", got, forgedTarget)
+	}
+	git(t, dangling, "fetch", backups[archive.ArchiveRef], archive.ArchiveRef+":"+archive.ArchiveRef)
+	if got := git(t, dangling, "symbolic-ref", "--quiet", archive.ArchiveRef); got != forgedTarget {
+		t.Fatalf("fetch replaced symbolic destination: %s", got)
+	}
+	if got := git(t, dangling, "rev-parse", forgedTarget); got != saved[archive.ArchiveRef].OID {
+		t.Fatalf("fetch wrote target branch %s, want %s", got, saved[archive.ArchiveRef].OID)
+	}
+
 	restored := filepath.Join(scratch, "restored")
 	git(t, scratch, "init", "-b", "main", restored)
 	restoredCount := 0
