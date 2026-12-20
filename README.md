@@ -30,7 +30,9 @@ Run these commands from a clone whose `origin` points to the GitHub.com reposito
 git forge status
 ```
 
-Review the push risks in the output before you create the archive. Broad pushes, mirrors, and backups can copy `forge-history` and expose its entire history. Hypomnema writes the archive locally.
+Review the push risks in the output before you create the archive. Broad pushes, mirrors, and backups can copy `forge-history` and expose its entire history, including edited-away content. Hypomnema writes the archive locally.
+
+If Git and Jujutsu share the repository, `status` reports `.jj` markers, exposure, and uncertainty. Write commands then require `--acknowledge-shared-repo-risk <full-ref>` for that exact ref and operation, in addition to disclosure acknowledgment. See [shared Jujutsu repository risk](docs/user-guide.md#shared-jujutsu-repository-risk).
 
 ```sh
 git forge archive --acknowledge-disclosure

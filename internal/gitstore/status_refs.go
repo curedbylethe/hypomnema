@@ -18,15 +18,16 @@ type ArchiveInventory struct {
 
 // ArchiveRefStatus describes one ref and its relationship to copies of the same archive.
 type ArchiveRefStatus struct {
-	Ref            string                            `json:"ref"`
-	OID            string                            `json:"oid"`
-	SyncState      string                            `json:"sync_state"`
-	LocalTip       string                            `json:"local_tip,omitempty"`
-	RemoteArchives []RemoteArchiveCandidate          `json:"remote_archives,omitempty"`
-	Origin         *archive.Origin                   `json:"origin,omitempty"`
-	Run            *archive.RunWindow                `json:"run,omitempty"`
-	Coverage       map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
-	Warnings       []string                          `json:"warnings,omitempty"`
+	Ref              string                            `json:"ref"`
+	OID              string                            `json:"oid"`
+	SyncState        string                            `json:"sync_state"`
+	LocalTip         string                            `json:"local_tip,omitempty"`
+	RemoteArchives   []RemoteArchiveCandidate          `json:"remote_archives,omitempty"`
+	Origin           *archive.Origin                   `json:"origin,omitempty"`
+	Run              *archive.RunWindow                `json:"run,omitempty"`
+	Coverage         map[string]archive.FamilyCoverage `json:"coverage,omitempty"`
+	Warnings         []string                          `json:"warnings,omitempty"`
+	SharedRepository *SharedRepositoryReport           `json:"shared_repository,omitempty"`
 }
 
 type statusRef struct {
@@ -285,6 +286,9 @@ func (s *Store) StatusAll(ctx context.Context) (*ArchiveInventory, error) {
 	inventory := &ArchiveInventory{RemoteFreshness: "unknown", Archives: make([]ArchiveRefStatus, 0, len(refs))}
 	for _, selected := range refs {
 		entry := ArchiveRefStatus{Ref: selected.ref, OID: selected.oid, SyncState: "invalid"}
+		if shared, assessErr := s.AssessSharedRepository(ctx, selected.ref); assessErr == nil {
+			entry.SharedRepository = shared
+		}
 		if selected.err != nil {
 			entry.Warnings = []string{selected.err.Error()}
 		} else {

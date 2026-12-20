@@ -888,3 +888,189 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestE2ESelectedRefBackupLostOrMovedNameAndConflictRecovery(t *testing.T) {
+	dir, env := initE2ERepo(t)
+	git := func(t *testing.T, repo string, args ...string) string {
+		t.Helper()
+		out, err := runCmd(t, repo, env, "git", args...)
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	forge := func(t *testing.T, repo, cmd string, args ...string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		code := runWithConfig(append([]string{cmd, "--repo-dir", repo}, args...), cliConfig{}, &out, &stderr)
+		if code != 0 {
+			t.Fatalf("%s %v returned %d\n%s\n%s", cmd, args, code, &out, &stderr)
+		}
+		return strings.TrimSpace(out.String())
+	}
+	ctx := context.Background()
+	defaultFixture, err := archive.LoadFixtureDir(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	namedFixture, err := archive.LoadFixtureDir(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_incremental"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stDefault, err := gitstore.Open(ctx, dir, gitstore.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stDefault.Publish(ctx, defaultFixture, gitstore.PublishOptions{AcknowledgeDisclosure: true}); err != nil {
+		t.Fatal(err)
+	}
+	stNamed, err := gitstore.Open(ctx, dir, gitstore.OpenOptions{ArchiveName: "replacement"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stNamed.Publish(ctx, namedFixture, gitstore.PublishOptions{AcknowledgeDisclosure: true}); err != nil {
+		t.Fatal(err)
+	}
+	sourceState := captureE2ESourceState(t, dir, env)
+
+	const namedRef = "refs/heads/forge-history-replacement"
+	var inv gitstore.ArchiveInventory
+	if err := json.Unmarshal([]byte(forge(t, dir, "status", "--all", "--json")), &inv); err != nil {
+		t.Fatal(err)
+	}
+	saved := map[string]gitstore.ArchiveRefStatus{}
+	for _, row := range inv.Archives {
+		saved[row.Ref] = row
+	}
+	if len(saved) != 2 || saved[archive.ArchiveRef].Origin == nil || saved[namedRef].Origin == nil {
+		t.Fatalf("expected independent default and named inventory entries: %+v", saved)
+	}
+	if saved[archive.ArchiveRef].OID == saved[namedRef].OID {
+		t.Fatal("expected distinct default and named archive tips")
+	}
+
+	scratch := t.TempDir()
+	backups := map[string]string{}
+	for _, ref := range []string{archive.ArchiveRef, namedRef} {
+		bundle := filepath.Join(scratch, strings.TrimPrefix(ref, "refs/heads/")+".bundle")
+		git(t, dir, "bundle", "create", bundle, ref)
+		backups[ref] = bundle
+	}
+
+	// A disposable copy loses one archive name and moves the other, independent of the backups.
+	lost := filepath.Join(scratch, "lost")
+	git(t, scratch, "init", "-b", "main", lost)
+	git(t, lost, "fetch", dir, archive.ArchiveRef+":"+archive.ArchiveRef, namedRef+":"+namedRef)
+	git(t, lost, "update-ref", "-d", archive.ArchiveRef)
+	git(t, lost, "update-ref", namedRef, saved[archive.ArchiveRef].OID)
+	if _, err := runCmd(t, lost, env, "git", "rev-parse", "--verify", archive.ArchiveRef); err == nil {
+		t.Fatal("expected lost default ref to be absent from lost copy")
+	}
+	if got := git(t, lost, "rev-parse", namedRef); got != saved[archive.ArchiveRef].OID {
+		t.Fatalf("expected moved named ref at %s, got %s", saved[archive.ArchiveRef].OID, got)
+	}
+
+	// Conflicting destination copy must stop restore without overwriting the existing ref.
+	conflict := filepath.Join(scratch, "conflict")
+	git(t, scratch, "init", "-b", "main", conflict)
+	git(t, conflict, "fetch", dir, "refs/heads/main:refs/heads/conflict-source")
+	git(t, conflict, "update-ref", archive.ArchiveRef, git(t, conflict, "rev-parse", "refs/heads/conflict-source"))
+	conflictBefore := git(t, conflict, "rev-parse", archive.ArchiveRef)
+	if out, err := runCmd(t, conflict, env, "git", "fetch", backups[archive.ArchiveRef], archive.ArchiveRef+":"+archive.ArchiveRef); err == nil {
+		t.Fatalf("expected non-fast-forward fetch to stop on conflicting copy:\n%s", out)
+	}
+	if got := git(t, conflict, "rev-parse", archive.ArchiveRef); got != conflictBefore {
+		t.Fatalf("conflicting copy changed: before=%s after=%s", conflictBefore, got)
+	}
+
+	// An existing ancestor tip must not be fast-forwarded by fetching a descendant bundle
+	// onto the intended name. Preserve it and restore the bundle into an unused recovery ref.
+	ancestor := filepath.Join(scratch, "ancestor")
+	git(t, scratch, "init", "-b", "main", ancestor)
+	git(t, ancestor, "fetch", backups[archive.ArchiveRef], archive.ArchiveRef+":"+archive.ArchiveRef)
+	ancestorTip := git(t, ancestor, "rev-parse", archive.ArchiveRef)
+	stAncestor, err := gitstore.Open(ctx, ancestor, gitstore.OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	descendant, err := stAncestor.Publish(ctx, namedFixture, gitstore.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	descendantBundle := filepath.Join(scratch, "descendant.bundle")
+	git(t, ancestor, "bundle", "create", descendantBundle, archive.ArchiveRef)
+	git(t, ancestor, "update-ref", archive.ArchiveRef, ancestorTip)
+	if out, err := runCmd(t, ancestor, env, "git", "merge-base", "--is-ancestor", ancestorTip, descendant.TipOID); err != nil {
+		t.Fatalf("expected existing tip to be an ancestor of bundle tip: %v\n%s", err, out)
+	}
+	// Documented procedure: the existing name differs from the saved tip, so it stays put.
+	if got := git(t, ancestor, "rev-parse", archive.ArchiveRef); got != ancestorTip {
+		t.Fatalf("existing ancestor tip changed before restore: before=%s after=%s", ancestorTip, got)
+	}
+	const recoveryRef = "refs/heads/forge-history-recovery"
+	git(t, ancestor, "fetch", descendantBundle, archive.ArchiveRef+":"+recoveryRef)
+	if got := git(t, ancestor, "rev-parse", recoveryRef); got != descendant.TipOID {
+		t.Fatalf("recovery ref tip %s, want descendant %s", got, descendant.TipOID)
+	}
+	if got := git(t, ancestor, "rev-parse", archive.ArchiveRef); got != ancestorTip {
+		t.Fatalf("existing ancestor copy changed during recovery restore: before=%s after=%s", ancestorTip, got)
+	}
+
+	// A dangling symbolic destination passes rev-parse --verify as "absent", but fetching
+	// onto it leaves the symbolic ref in place and writes its target branch.
+	dangling := filepath.Join(scratch, "dangling")
+	git(t, scratch, "init", "-b", "main", dangling)
+	const forgedTarget = "refs/heads/forged-target"
+	git(t, dangling, "symbolic-ref", archive.ArchiveRef, forgedTarget)
+	if out, err := runCmd(t, dangling, env, "git", "rev-parse", "--verify", archive.ArchiveRef); err == nil {
+		t.Fatalf("expected dangling symbolic ref to fail rev-parse --verify:\n%s", out)
+	}
+	if got := git(t, dangling, "symbolic-ref", "--quiet", archive.ArchiveRef); got != forgedTarget {
+		t.Fatalf("dangling symbolic destination resolved to %s, want %s", got, forgedTarget)
+	}
+	git(t, dangling, "fetch", backups[archive.ArchiveRef], archive.ArchiveRef+":"+archive.ArchiveRef)
+	if got := git(t, dangling, "symbolic-ref", "--quiet", archive.ArchiveRef); got != forgedTarget {
+		t.Fatalf("fetch replaced symbolic destination: %s", got)
+	}
+	if got := git(t, dangling, "rev-parse", forgedTarget); got != saved[archive.ArchiveRef].OID {
+		t.Fatalf("fetch wrote target branch %s, want %s", got, saved[archive.ArchiveRef].OID)
+	}
+
+	restored := filepath.Join(scratch, "restored")
+	git(t, scratch, "init", "-b", "main", restored)
+	restoredCount := 0
+	for _, ref := range []string{archive.ArchiveRef, namedRef} {
+		bundle := backups[ref]
+		if out, err := runCmd(t, restored, env, "git", "bundle", "verify", bundle); err != nil {
+			t.Fatalf("bundle verify %s: %v\n%s", ref, err, out)
+		}
+		git(t, restored, "fetch", bundle, ref+":"+ref)
+		want := saved[ref]
+		gotTip := git(t, restored, "rev-parse", ref)
+		if gotTip != want.OID {
+			t.Fatalf("%s restored tip %s, want %s", ref, gotTip, want.OID)
+		}
+		out := forge(t, restored, "verify", "--ref", ref)
+		if !strings.Contains(out, "Integrity: PASS") {
+			t.Fatalf("%s verify failed: %s", ref, out)
+		}
+		cli := forge(t, restored, "inspect", "--ref", ref, "pr", "42")
+		plain := git(t, restored, "show", ref+":pulls/42/README.md")
+		if cli != plain || cli == "" {
+			t.Fatalf("%s transcript mismatch after restore", ref)
+		}
+		raw := forge(t, restored, "status", "--ref", ref, "--json")
+		var status gitstore.StatusReport
+		if err := json.Unmarshal([]byte(raw), &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.LocalTip != want.OID || status.Origin == nil || status.Origin.RepositoryID != want.Origin.RepositoryID {
+			t.Fatalf("%s restored status mismatch: %+v", ref, status)
+		}
+		restoredCount++
+	}
+	if restoredCount != len(saved) {
+		t.Fatalf("restored %d refs, want %d", restoredCount, len(saved))
+	}
+	assertE2ESourceState(t, sourceState, captureE2ESourceState(t, dir, env))
+}

@@ -32,13 +32,32 @@ Before writing, `Publish` verifies:
 - **Optimistic parent pinning (`ExpectedParentOID`):** Callers performing long network crawls pin the commit OID loaded before collection (`""` requires an uninitialized archive with no local or remote-tracking tips). If another writer advances the selected archive or introduces a matching remote-tracking archive mid-run, `Publish` fails closed with `ErrConcurrentModification` before creating a commit instead of silently overwriting newer records or checkpoints.
 - **Helper queries:** `RemoteURL` resolves a single unambiguous configured fetch URL without contacting the network. `LoadSnapshot` reads and strictly validates the selected archive snapshot offline.
 
+## Shared Jujutsu repository guard
+
+Git and Jujutsu can share the same repository. Jujutsu bookmark operations (`import`, `export`), `forget`, `abandon`, and history rewrites can move or remove `refs/heads/forge-history` or a named archive ref. Hypomnema cannot lock a Git ref against another tool after publication, so write commands assess shared-repository risk for the selected ref and require explicit acknowledgment before writes.
+
+`AssessSharedRepository` runs offline and never invokes `jj`. It enumerates main and linked Git worktree roots with `git worktree list --porcelain -z` and checks each root for a `.jj` marker:
+
+- A `.jj` directory with `.jj/repo/store/git_target` whose target is recognized by Git as a repository and whose owning common directory is this repository's common directory (by filesystem identity, including case-insensitive directory aliases; a target naming a linked worktree's `.git` file resolves through its administrative directory) is reported as a `shared` marker.
+- A `.jj` file or symbolic link, missing/empty/unreadable `git_target`, unresolved or dangling target, a target Git does not recognize as a repository, a Git directory whose owning common directory cannot be resolved, oversized marker file, or an inaccessible linked worktree is reported as `ambiguous` or `uncertainty`.
+- A `git_target` pointing to a different existing Git repository is reported as a stale `foreign` marker and does not block by itself.
+- Absent markers never certify isolation: separate Jujutsu workspaces can share the Git repository without a marker at any Git worktree root. Every report includes this limitation.
+
+The report lists the selected full ref, its tip OID or absence, cached remote-tracking archive peers, markers, uncertainty, exposure (`shared`, `unknown`, or `none_detected`), and a deterministic state digest. The digest pins selected ref presence and tip OID as well as markers and cached peers. `git forge status` and `status --all` include this report in human output and additive JSON (`shared_repository`).
+
+`archive`, `sync`, and `snapshot import` assess the selected ref before source resolution, network collection, or Git object writes. `Publish` also accepts the expected assessment state, rejects a changed precondition, and rechecks selected ref presence and tip, markers, and cached peers after `update-ref` acknowledges `prepare: ok` and before `commit`. A symbolic or dangling symbolic tracking ref for the selected branch is rejected during assessment and the final recheck. A changed state aborts the transaction with `ErrSharedRepositoryChanged` without moving the archive ref.
+
+When the report requires acknowledgment, pass `--acknowledge-shared-repo-risk <full-ref>` naming the exact selected ref. Consent is scoped to that operation and ref, never persisted, and separate from `--acknowledge-disclosure`. A mismatched ref or missing acknowledgment fails closed. Acknowledgment does not override ownership, ancestry, origin, symbolic-ref, checkout, lock, hook, stale-parent, or validation failures. Stale foreign markers pointing to another repository are surfaced for review but do not require acknowledgment.
+
+Hypomnema does not repair markers, change Jujutsu configuration, install hooks, or guarantee protection against external writers. Marker fixtures verify only Hypomnema's assessment and guard behavior, not Jujutsu compatibility. Behavioral Jujutsu tests and compatibility claims require explicit authorization and isolated synthetic repositories; record tool versions, configurations, and limits before making such claims.
+
 ## Remote-tracking discovery and disclosure
 
 - When no local branch exists for the selected archive:
   - If a compatible tracking tip exists for the selected branch, `sync` continues that history. `archive` requires an unused target.
   - If remote-tracking archive tips diverge, publication stops.
   - If no matching local or tracking archive exists, `--acknowledge-disclosure` is required before creating the root commit.
-- When a local branch exists, writes stop if local history is behind or diverged from any tracking tip with the same branch name. Symbolic tracking refs for that branch are rejected, including dangling refs at configured remotes. These checks use the cached tracking refs observed before the local ref transaction. A concurrent Git fetch can update that cache.
+- When a local branch exists, writes stop if local history is behind or diverged from any tracking tip with the same branch name. Symbolic tracking refs for that branch are rejected, including dangling refs at configured remotes. These checks use the cached tracking refs observed before the local ref transaction and are confirmed again while the transaction is prepared. A concurrent Git fetch can still update that cache.
 
 ## Incremental tree construction and atomic ref transaction
 

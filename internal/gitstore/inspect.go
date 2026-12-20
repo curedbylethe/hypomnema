@@ -32,6 +32,7 @@ type StatusReport struct {
 	Limitations         []string                          `json:"limitations,omitempty"`
 	ActiveHooks         []string                          `json:"active_hooks,omitempty"`
 	PushRisks           []PushRisk                        `json:"push_risks,omitempty"`
+	SharedRepository    *SharedRepositoryReport           `json:"shared_repository,omitempty"`
 }
 
 // VerifyReport separates cryptographic/structural integrity from coverage/completeness limits.
@@ -139,7 +140,17 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	}
 
 	if refOverride != "" {
-		return rep, s.statusExplicit(ctx, rep, refOverride)
+		if err := s.statusExplicit(ctx, rep, refOverride); err != nil {
+			return rep, err
+		}
+		shared, err := s.AssessSharedRepository(ctx, rep.TargetRef)
+		if err != nil && !errors.Is(err, ErrSymbolicRef) {
+			return rep, err
+		}
+		if shared != nil {
+			rep.SharedRepository = shared
+		}
+		return rep, nil
 	}
 	rep.PushRisks = s.InspectPushRisks(ctx)
 
@@ -169,11 +180,21 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	if err != nil {
 		if !hasLocal && len(remotes) > 1 && errors.Is(err, ErrDivergedHistory) {
 			rep.SyncState = "remotes_diverged"
+			shared, assessErr := s.AssessSharedRepository(ctx, rep.TargetRef)
+			if assessErr != nil {
+				return rep, assessErr
+			}
+			rep.SharedRepository = shared
 			return rep, nil
 		}
 		return rep, err
 	}
 	rep.TargetRef = ref
+	shared, err := s.AssessSharedRepository(ctx, ref)
+	if err != nil {
+		return rep, err
+	}
+	rep.SharedRepository = shared
 	if oid == "" {
 		return rep, nil
 	}

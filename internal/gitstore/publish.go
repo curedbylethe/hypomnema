@@ -22,6 +22,12 @@ type PublishOptions struct {
 	// ExpectedParentOID pins the parent commit OID loaded before collection ("" requires an
 	// uninitialized archive with no local or remote tips). Nil preserves backward compatibility.
 	ExpectedParentOID *string
+	// ExpectedSharedRepositoryState pins the shared-repository assessment observed before
+	// collection. Empty skips the pre-check comparison (Publish still assesses its own state).
+	ExpectedSharedRepositoryState string
+	// AcknowledgeSharedRepositoryRef acknowledges shared Jujutsu repository risk for this exact
+	// selected ref and this operation only. It is never persisted.
+	AcknowledgeSharedRepositoryRef string
 	// AfterPrepareHook runs after `update-ref` acknowledges `prepare: ok` and before `commit` is sent.
 	// Returning an error aborts the transaction cleanly (unless the hook killed cmd directly).
 	AfterPrepareHook func(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser) error
@@ -70,6 +76,10 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 		return res, err
 	}
 	localTip, hasLocal, err := s.ResolveRefStrict(ctx, s.ArchiveRef())
+	if err != nil {
+		return res, err
+	}
+	sharedReport, err := s.checkSharedRepository(ctx, s.ArchiveRef(), opts)
 	if err != nil {
 		return res, err
 	}
@@ -188,7 +198,7 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 			return res, nil
 		}
 		// Seed local branch directly to the compatible remote tip with no extra commit.
-		if err := s.commitRefTransaction(ctx, snap.Manifest.Run.End, "", parentOID, opts); err != nil {
+		if err := s.commitRefTransaction(ctx, snap.Manifest.Run.End, "", parentOID, opts, sharedReport.State); err != nil {
 			var pe *PublishError
 			if errors.As(err, &pe) && pe.Committed {
 				res.TipOID = pe.TipOID
@@ -223,7 +233,7 @@ func (s *Store) Publish(ctx context.Context, snap *archive.Snapshot, opts Publis
 	if hasLocal {
 		expectedOld = localTip
 	}
-	if err := s.commitRefTransaction(ctx, snap.Manifest.Run.End, expectedOld, newOID, opts); err != nil {
+	if err := s.commitRefTransaction(ctx, snap.Manifest.Run.End, expectedOld, newOID, opts, sharedReport.State); err != nil {
 		var pe *PublishError
 		if errors.As(err, &pe) && pe.Committed {
 			res.TipOID = pe.TipOID
@@ -281,7 +291,7 @@ func newPublishError(ctx context.Context, err error, committed, unchanged bool, 
 	return &PublishError{Err: err, Committed: committed, VerifiedUnchanged: unchanged, TipOID: tip}
 }
 
-func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld, newOID string, opts PublishOptions) error {
+func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld, newOID string, opts PublishOptions, expectedSharedState string) error {
 	args := s.gitArgs("update-ref", "--no-deref", "--stdin", "-m", "hypomnema: publish archive snapshot")
 	cmd := exec.CommandContext(ctx, s.GitBin, args...)
 	cmd.Env = WithArchiveIdentity(s.BaseEnv, timestamp)
@@ -353,7 +363,6 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 	if err := s.CheckBranchOwnership(ctx); err != nil {
 		return newPublishError(ctx, abortAndWait(err), false, true, "")
 	}
-
 	if opts.AfterPrepareHook != nil {
 		if err := opts.AfterPrepareHook(ctx, cmd, stdin); err != nil {
 			// Attempt clean abort only if stdin is still open and process is alive.
@@ -362,6 +371,13 @@ func (s *Store) commitRefTransaction(ctx context.Context, timestamp, expectedOld
 			_ = cmd.Wait()
 			return newPublishError(ctx, err, false, true, "")
 		}
+	}
+
+	// Re-check shared-repository markers and cached peers at the final publication boundary.
+	if sharedNow, err := s.AssessSharedRepository(ctx, s.ArchiveRef()); err != nil {
+		return newPublishError(ctx, abortAndWait(err), false, true, "")
+	} else if sharedNow.State != expectedSharedState {
+		return newPublishError(ctx, abortAndWait(fmt.Errorf("%w: repository sharing state changed before commit (expected %s, got %s)", ErrSharedRepositoryChanged, expectedSharedState, sharedNow.State)), false, true, "")
 	}
 
 	if err := ctx.Err(); err != nil {

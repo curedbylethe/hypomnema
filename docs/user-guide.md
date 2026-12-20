@@ -142,13 +142,21 @@ git forge sync --archive-name mirror --remote mirror
 git forge inspect --ref refs/heads/forge-history-mirror list
 ```
 
-Use 1–63 lowercase ASCII letters or digits for the name. Single hyphens can separate groups. Without `--archive-name`, both write commands target `forge-history`. Pass the same name to `sync --full` as to incremental `sync`.
+Use 1–63 lowercase ASCII letters or digits for the name. Single hyphens can separate groups. Without `--archive-name`, the write commands (`archive`, `sync`, and `snapshot import`) target `forge-history`. Pass the same name to `sync --full` as to incremental `sync`.
 
 A new baseline uses its own records, aliases, coverage, checkpoints, access, and uncertainty. Existing archive branches still require the same GitHub repository ID. The owner and source override flags cannot authorize an ID change. Use `git forge status --all` to find local and cached tracking refs for each history.
 
 ### First-write disclosure
 
 Before creating a new orphan root, Hypomnema prints the disclosure and any push risks for the selected branch. Creating that root requires `--acknowledge-disclosure`. A sync from a cached tracking tip continues the existing archive history.
+
+### Shared Jujutsu repository risk
+
+If Git and Jujutsu share a repository, Jujutsu bookmark `import`/`export`, `forget`, `abandon`, or history rewrites can move or remove an archive ref. `git forge status` reports `.jj` markers found at main and linked worktree roots, selected ref and tip or absence, cached tracking archive peers, blockers, exposure, and limitations without invoking `jj`.
+
+`archive`, `sync`, and `snapshot import` check the selected ref before source resolution, network collection, or object writes, and recheck shared state before committing the ref transaction. Shared or ambiguous markers, dangling or unreadable marker data, or an inaccessible linked worktree require `--acknowledge-shared-repo-risk <full-ref>` naming the exact selected ref, for example `--acknowledge-shared-repo-risk refs/heads/forge-history`. Consent applies only to that operation and ref, is never persisted, and is separate from `--acknowledge-disclosure`. It never overrides ownership, ancestry, origin, symbolic-ref, checkout, lock, hook, stale-parent, or validation errors.
+
+An existing marker pointing to a different repository is reported as stale/foreign and does not block by itself. Absent markers do not prove isolation: separate Jujutsu workspaces can share the Git repository without an adjacent marker. Hypomnema does not invoke `jj`, repair markers, or change configuration, and makes no Jujutsu compatibility guarantee. Do not run behavioral Jujutsu tests or claim compatibility without explicit authorization and isolated synthetic repositories, recording tool versions, configurations, and limits.
 
 ### Progress and cancellation
 
@@ -286,7 +294,7 @@ Passing `Integrity: PASS` does **not** mean the archive is up to date or complet
 
 When multiple remote-tracking archives diverge without a local branch, both `status` and `verify` report `remotes_diverged` without treating selection divergence as an integrity failure; `verify` exits 0 with integrity not checked.
 
-Pass `--json` to either command for structured automation output.
+Pass `--json` to either command for structured automation output. `status` and `status --all --json` also include the offline shared Jujutsu repository report (`shared_repository`).
 
 ---
 
@@ -393,6 +401,32 @@ git -C recovery-bundle fetch "$bundle" \
 
 This bundle contains the two archive histories. Preserve source branches separately if you need to recover the code. If an archive exists only at a tracking ref, make a local branch at the verified tip in a disposable copy before bundling, or name the tracking ref in the bundle and map it to the intended branch on restore.
 
+#### Per-ref backup and lost or moved name recovery
+
+Save each selected ref independently: full ref name, provider, instance, repository ID, tip OID, and a verified transcript. Create one self-contained bundle per ref so loss or movement of one name cannot hide the other history:
+
+```sh
+private_bundles=/absolute/private/path
+git bundle create "$private_bundles/forge-history.bundle" refs/heads/forge-history
+git bundle create "$private_bundles/forge-history-replacement.bundle" refs/heads/forge-history-replacement
+git bundle verify "$private_bundles/forge-history.bundle"
+git bundle verify "$private_bundles/forge-history-replacement.bundle"
+```
+
+Record which saved ref and OID each bundle represents. If a name is lost or moved by another tool, restore from the saved bundle into a fresh repository with the exact destination ref; do not reuse a moved name or force-update an existing branch. Before you fetch into an intended destination name, confirm that the name is absent (`git rev-parse --verify <ref>` fails) and is not a direct symbolic ref (`git symbolic-ref -q <ref>` fails). A dangling symbolic ref also fails `git rev-parse --verify`, and fetching onto it can leave the symbolic ref in place while writing its target branch; use a fresh repository when either check is uncertain. If a name already exists with a different tip, do not fetch the bundle onto that name: even an ancestor tip accepts a plain fetch as a fast-forward and silently moves the name. Preserve the existing ref (keep it, or save its own bundle), restore the saved bundle into a fresh repository or an unused recovery ref such as `refs/heads/forge-history-recovery`, compare both tips against your inventory, and stop for review before any promotion. For example, for the default ref:
+
+```sh
+git init -b main restore-default
+git -C restore-default bundle verify "$private_bundles/forge-history.bundle"
+git -C restore-default fetch "$private_bundles/forge-history.bundle" \
+  refs/heads/forge-history:refs/heads/forge-history
+git -C restore-default rev-parse refs/heads/forge-history
+```
+
+Restore the named ref the same way in a fresh repository (or the same fresh repository using its distinct ref name, after both absence checks pass), then compare each restored tip OID, repository ID, `git forge verify --ref <full-ref>`, and representative transcript against the saved inventory. To recover a repository that still has a different tip under the intended name, do not fetch onto that name: a plain fetch refuses a non-fast-forward update, but it silently fast-forwards an ancestor tip to the bundle tip. Preserve that conflicting copy (keep the ref or save its own bundle), restore into an unused recovery ref, and stop for review; never force or overwrite it. Stop on any inventory mismatch rather than declaring one branch's success proof for another.
+
+Review the disclosure risk before creating backups or restoring into a publishable repository: every reachable commit is included, including edited-away or deleted content, earlier revisions, and embedded secrets. Treat bundles and saved inventories as private backups unless their audience is approved, and review destination owner, visibility, access audience, and all resolved push URLs before publishing.
+
 #### Verify without the old host
 
 Run `git forge status --all --json` in the recovery repository. Match each saved entry to its destination ref, allowing for the planned mapping from `refs/heads/` to `refs/remotes/origin/` in a clone. Compare provider, instance, repository ID, and exact tip OID. Investigate any extra, missing, or mismatched entry before retiring the old repository. A successful `verify` for the default branch can coexist with a missing named branch.
@@ -415,6 +449,8 @@ v0.1.0 can read a named v1 history with an explicit `--ref` for `verify` and `in
 | Symptom | Cause and resolution |
 | --- | --- |
 | `archive error: initial archive write requires disclosure acknowledgment` | Review the printed push-risk warnings, then pass `--acknowledge-disclosure`. |
+| `shared Jujutsu repository risk requires acknowledgment for the selected ref` | Review the shared-repository report from `git forge status`, including markers, uncertainty, exposure, and limitations. If sharing is intended, pass `--acknowledge-shared-repo-risk <full-ref>` for this operation and exact ref only. For ambiguous/inaccessible markers, inspect or repair the linked worktree/.jj marker outside Hypomnema before retrying. |
+| `shared repository markers changed during publication` | Another process changed markers or cached tracking peers mid-run. Inspect `git forge status`, confirm the repository state, and retry the operation if safe. |
 | `github authentication failed (401)` | Token expired, revoked, or malformed. Check `--token-file` or token env vars. |
 | `github access denied (403)` | Missing read-only `Issues` or `Pull requests` permission. Never retried as throttling. |
 | `github SAML SSO authorization required` | Token lacks organization SSO authorization. Authorize the token in GitHub settings and retry. |

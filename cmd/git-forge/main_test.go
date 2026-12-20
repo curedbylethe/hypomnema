@@ -573,6 +573,190 @@ func TestEmitCLIErrorCancellationOutcomes(t *testing.T) {
 	}
 }
 
+func TestCLISharedRepositoryRiskIsScopedAndPrecedesNetwork(t *testing.T) {
+	repoDir := t.TempDir()
+	env := isolatedEnv(t, "")
+	gitEnv := append(append([]string(nil), env...),
+		"GIT_AUTHOR_NAME=Source", "GIT_AUTHOR_EMAIL=source@example.com",
+		"GIT_COMMITTER_NAME=Source", "GIT_COMMITTER_EMAIL=source@example.com",
+	)
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "init", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "add", "README.md")
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "commit", "-m", "init")
+	_, _ = runCmd(t, repoDir, gitEnv, "git", "remote", "add", "origin", "https://github.com/acme/widget.git")
+
+	storeMarker := filepath.Join(repoDir, ".jj", "repo", "store")
+	if err := os.MkdirAll(storeMarker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storeMarker, "git_target"), []byte("../../../.git"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	cfg := cliConfig{apiBaseURL: srv.URL, httpClient: srv.Client()}
+	baseFixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	incFixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_incremental"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := runWithConfig(args, cfg, &out, &errBuf)
+		return code, out.String(), errBuf.String()
+	}
+
+	code, _, errText := run("snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--acknowledge-disclosure")
+	if code != 1 || !strings.Contains(errText, "exposure=shared") || !strings.Contains(errText, "--acknowledge-shared-repo-risk") {
+		t.Fatalf("expected shared-repo refusal before write, code=%d stderr=%s", code, errText)
+	}
+	if out, err := runCmd(t, repoDir, gitEnv, "rev-parse", "--verify", "refs/heads/forge-history"); err == nil {
+		t.Fatalf("refusal created archive ref: %s", out)
+	}
+
+	code, _, errText = run("snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--acknowledge-disclosure", "--acknowledge-shared-repo-risk", "refs/heads/forge-history-other")
+	if code != 1 || !strings.Contains(errText, "refs/heads/forge-history-other") {
+		t.Fatalf("expected wrong-ref acknowledgment refusal, code=%d stderr=%s", code, errText)
+	}
+
+	code, _, errText = run("snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--acknowledge-disclosure", "--acknowledge-shared-repo-risk", "refs/heads/forge-history")
+	if code != 0 {
+		t.Fatalf("scoped acknowledgment import failed: code=%d stderr=%s", code, errText)
+	}
+	code, _, errText = run("snapshot", "import", "--from", incFixture, "--repo-dir", repoDir)
+	if code != 1 || !strings.Contains(errText, "exposure=shared") {
+		t.Fatalf("acknowledgment must not persist to next operation, code=%d stderr=%s", code, errText)
+	}
+
+	code, outText, errText := run("status", "--repo-dir", repoDir)
+	if code != 0 || !strings.Contains(outText, "Shared Jujutsu Repository Risk:") || !strings.Contains(outText, "exposure=shared") || !strings.Contains(outText, ".jj") {
+		t.Fatalf("status did not report shared risk: code=%d out=%s err=%s", code, outText, errText)
+	}
+	code, outText, errText = run("status", "--repo-dir", repoDir, "--json")
+	if code != 0 || !strings.Contains(outText, `"shared_repository"`) || !strings.Contains(outText, `"exposure": "shared"`) {
+		t.Fatalf("status JSON missing shared report: code=%d out=%s err=%s", code, outText, errText)
+	}
+
+	// sync must refuse before any network request or object write.
+	beforeTip, err := runCmd(t, repoDir, gitEnv, "git", "rev-parse", "refs/heads/forge-history")
+	if err != nil {
+		t.Fatalf("rev-parse baseline: %v\n%s", err, beforeTip)
+	}
+	code, _, errText = run("sync", "--repo-dir", repoDir)
+	if code != 1 || !strings.Contains(errText, "exposure=shared") {
+		t.Fatalf("sync shared refusal failed: code=%d stderr=%s", code, errText)
+	}
+	afterTip, err := runCmd(t, repoDir, gitEnv, "git", "rev-parse", "refs/heads/forge-history")
+	if err != nil {
+		t.Fatalf("rev-parse after refusal: %v\n%s", err, afterTip)
+	}
+	if beforeTip != afterTip {
+		t.Fatalf("sync refusal moved archive tip: before=%s after=%s", beforeTip, afterTip)
+	}
+
+	// archive must refuse before source resolution or network collection.
+	fresh := t.TempDir()
+	if out, err := runCmd(t, fresh, gitEnv, "git", "init", "-b", "main"); err != nil {
+		t.Fatalf("fresh init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(fresh, "README.md"), []byte("src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = runCmd(t, fresh, gitEnv, "git", "add", "README.md")
+	_, _ = runCmd(t, fresh, gitEnv, "git", "commit", "-m", "init")
+	_, _ = runCmd(t, fresh, gitEnv, "git", "remote", "add", "origin", "https://github.com/acme/widget.git")
+	freshMarker := filepath.Join(fresh, ".jj", "repo", "store")
+	if err := os.MkdirAll(freshMarker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(freshMarker, "git_target"), []byte("../../../.git"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errText = run("archive", "--repo-dir", fresh, "--acknowledge-disclosure")
+	if code != 1 || !strings.Contains(errText, "exposure=shared") {
+		t.Fatalf("archive shared refusal failed: code=%d stderr=%s", code, errText)
+	}
+	if requests != 0 {
+		t.Fatalf("refusal contacted the network %d times", requests)
+	}
+}
+
+func TestSnapshotImportNamedArchiveAndPinnedParent(t *testing.T) {
+	repoDir := t.TempDir()
+	env := isolatedEnv(t, "")
+	gitEnv := append(append([]string(nil), env...),
+		"GIT_AUTHOR_NAME=Source", "GIT_AUTHOR_EMAIL=source@example.com",
+		"GIT_COMMITTER_NAME=Source", "GIT_COMMITTER_EMAIL=source@example.com",
+	)
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "init", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCmd(t, repoDir, gitEnv, "git", "add", "README.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCmd(t, repoDir, gitEnv, "git", "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+	baseFixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	incFixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_incremental"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	if code := runWithConfig([]string{"snapshot", "import", "--from", baseFixture, "--repo-dir", repoDir, "--archive-name", "replacement", "--acknowledge-disclosure", "--json"}, cliConfig{}, &out, &errBuf); code != 0 {
+		t.Fatalf("named snapshot import failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"ref": "refs/heads/forge-history-replacement"`) {
+		t.Fatalf("named snapshot import ref mismatch: %s", out.String())
+	}
+	const namedRef = "refs/heads/forge-history-replacement"
+	before, err := runCmd(t, repoDir, gitEnv, "git", "rev-parse", namedRef)
+	if err != nil {
+		t.Fatalf("named ref missing after import: %v\n%s", err, before)
+	}
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "rev-parse", "--verify", "refs/heads/forge-history"); err == nil {
+		t.Fatalf("named import created default ref: %s", out)
+	}
+	before = strings.TrimSpace(before)
+	out.Reset()
+	errBuf.Reset()
+	if code := runWithConfig([]string{"snapshot", "import", "--from", incFixture, "--repo-dir", repoDir, "--archive-name", "replacement"}, cliConfig{}, &out, &errBuf); code != 0 {
+		t.Fatalf("named incremental import failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	after, err := runCmd(t, repoDir, gitEnv, "git", "rev-parse", namedRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after = strings.TrimSpace(after)
+	if after == before {
+		t.Fatal("named incremental import did not advance named ref")
+	}
+	if out, err := runCmd(t, repoDir, gitEnv, "git", "merge-base", "--is-ancestor", before, after); err != nil {
+		t.Fatalf("named incremental import is not a descendant of pinned parent: %v\n%s", err, out)
+	}
+}
+
 func TestActionableHintsForCommonSentinels(t *testing.T) {
 	for _, err := range []error{
 		gitstore.ErrSymbolicRef,
