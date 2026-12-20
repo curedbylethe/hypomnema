@@ -15,23 +15,27 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/curedbylethe/hypomnema/internal/archive"
 )
 
 // OpenOptions configures opening a Store against an existing Git repository.
 type OpenOptions struct {
-	GitBin string
-	Env    []string
+	GitBin      string
+	Env         []string
+	ArchiveName string // Empty selects the default archive.
 }
 
 // Store wraps isolated Git plumbing operations for one source repository.
 type Store struct {
-	RepoDir    string
-	GitDir     string
-	CommonDir  string
-	IsBare     bool
-	GitBin     string
-	BaseEnv    []string
-	GitVersion string
+	RepoDir       string
+	GitDir        string
+	CommonDir     string
+	IsBare        bool
+	GitBin        string
+	BaseEnv       []string
+	GitVersion    string
+	archiveBranch string
 }
 
 // TreeBuildStats tracks incremental subtree reuse during tree construction.
@@ -42,11 +46,20 @@ type TreeBuildStats struct {
 	BlobsWritten    int
 }
 
+var archiveNameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
 var gitVersionRe = regexp.MustCompile(`git version (\d+)\.(\d+)`)
 
 // Open validates the caller's environment, checks Git version compatibility, and discovers
 // the repository's absolute git-dir and common-dir without modifying any repository state.
 func Open(ctx context.Context, repoDir string, opts OpenOptions) (*Store, error) {
+	branch := archive.ArchiveBranch
+	if opts.ArchiveName != "" {
+		if len(opts.ArchiveName) > 63 || !archiveNameRe.MatchString(opts.ArchiveName) {
+			return nil, fmt.Errorf("invalid archive name %q: use 1–63 lowercase ASCII letters or digits, with single hyphens between groups", opts.ArchiveName)
+		}
+		branch += "-" + opts.ArchiveName
+	}
 	gitBin := opts.GitBin
 	if gitBin == "" {
 		resolved, err := exec.LookPath("git")
@@ -95,14 +108,20 @@ func Open(ctx context.Context, repoDir string, opts OpenOptions) (*Store, error)
 		return nil, fmt.Errorf("unexpected rev-parse output (%d lines)", len(lines))
 	}
 	return &Store{
-		RepoDir:    absRepo,
-		GitDir:     strings.TrimRight(lines[0], "\r"),
-		CommonDir:  strings.TrimRight(lines[1], "\r"),
-		IsBare:     strings.TrimRight(lines[2], "\r") == "true",
-		GitBin:     gitBin,
-		BaseEnv:    baseEnv,
-		GitVersion: verStr,
+		RepoDir:       absRepo,
+		GitDir:        strings.TrimRight(lines[0], "\r"),
+		CommonDir:     strings.TrimRight(lines[1], "\r"),
+		IsBare:        strings.TrimRight(lines[2], "\r") == "true",
+		GitBin:        gitBin,
+		BaseEnv:       baseEnv,
+		GitVersion:    verStr,
+		archiveBranch: branch,
 	}, nil
+}
+
+// ArchiveRef returns the selected local archive ref.
+func (s *Store) ArchiveRef() string {
+	return localStatusPrefix + s.archiveBranch
 }
 
 func (s *Store) gitArgs(args ...string) []string {

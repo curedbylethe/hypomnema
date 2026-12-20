@@ -2,7 +2,7 @@
 
 This guide covers installing, authenticating, operating, inspecting, publishing, and troubleshooting Hypomnema (`git-forge`) v0.1.0.
 
-Hypomnema preserves GitHub.com issue and pull request discussions, submitted reviews, inline review comments, labels, and milestones on an independent orphan branch (`refs/heads/forge-history`) inside the source Git repository. Canonical records are stored as deterministic JSON; generated Markdown files provide complete, safely rendered offline conversation transcripts.
+Hypomnema preserves GitHub.com issue and pull request discussions, submitted reviews, inline review comments, labels, and milestones on an independent orphan branch (default `refs/heads/forge-history`) inside the source Git repository. Canonical records are stored as deterministic JSON; generated Markdown files provide complete, safely rendered offline conversation transcripts.
 
 ---
 
@@ -130,9 +130,25 @@ git forge archive --acknowledge-disclosure
 
 Hypomnema pins every request to `X-GitHub-Api-Version: 2026-03-10` and performs preflight and postflight repository identity checks (`repository_id`, `owner_id`, `visibility`, feature flags).
 
+### Replicas and independent discussions
+
+Use a tracking copy to continue the same GitHub repository's history. Use a fresh archive for a replacement repository or mirror with its own repository ID.
+
+For example, with a remote named `mirror`:
+
+```sh
+git forge archive --archive-name mirror --remote mirror --acknowledge-disclosure
+git forge sync --archive-name mirror --remote mirror
+git forge inspect --ref refs/heads/forge-history-mirror list
+```
+
+Use 1–63 lowercase ASCII letters or digits for the name. Single hyphens can separate groups. Without `--archive-name`, both write commands target `forge-history`. Pass the same name to `sync --full` as to incremental `sync`.
+
+A new baseline uses its own records, aliases, coverage, checkpoints, access, and uncertainty. Existing archive branches still require the same GitHub repository ID. The owner and source override flags cannot authorize an ID change. Use `git forge status --all` to find local and cached tracking refs for each history.
+
 ### First-write disclosure
 
-Before the first local write, Hypomnema prints the disclosure warning plus any detected push-risk warnings for your repository. The first write requires `--acknowledge-disclosure`; if omitted, Hypomnema exits non-zero without creating any commit.
+Before creating a new orphan root, Hypomnema prints the disclosure and any push risks for the selected branch. Creating that root requires `--acknowledge-disclosure`. A sync from a cached tracking tip continues the existing archive history.
 
 ### Progress and cancellation
 

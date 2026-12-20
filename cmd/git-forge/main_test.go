@@ -562,7 +562,7 @@ func TestEmitCLIErrorCancellationOutcomes(t *testing.T) {
 		want string
 	}{
 		{"archive", &gitstore.PublishError{Err: context.Canceled, Committed: true, TipOID: "abc"}, "archive canceled; archive ref was updated to abc"},
-		{"snapshot import", &gitstore.PublishError{Err: context.Canceled, VerifiedUnchanged: true}, "snapshot import canceled; refs/heads/forge-history and checkpoints were not modified"},
+		{"snapshot import", &gitstore.PublishError{Err: context.Canceled, VerifiedUnchanged: true}, "snapshot import canceled; the selected archive ref and checkpoints were not modified"},
 		{"sync", &gitstore.PublishError{Err: context.Canceled}, "sync canceled; archive ref state is unverified"},
 	}
 	for _, tc := range cases {

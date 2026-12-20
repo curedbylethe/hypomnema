@@ -1,10 +1,11 @@
 # Git storage engine
 
-This document describes how Hypomnema stores, updates, verifies, and inspects `refs/heads/forge-history` using installed Git plumbing commands.
+This document describes how Hypomnema stores, updates, verifies, and inspects archive branches using installed Git plumbing commands.
 
 ## Storage model
 
-- Archive history lives on an independent orphan branch `refs/heads/forge-history` inside the source repository.
+- Each archive lives on an independent orphan branch inside the source repository. The default ref is `refs/heads/forge-history`.
+- `archive` and `sync` accept `--archive-name <name>` to target `refs/heads/forge-history-<name>`. Names have 1–63 lowercase ASCII letters or digits, with single hyphens between groups. The name comes only from the command line.
 - Its root commit has zero parents. Every subsequent commit has exactly one parent on the archive chain.
 - Storage code never touches source refs, `HEAD`, working tree files, `.git/index`, `.git/config`, or hooks.
 - Storage code never runs `git push`, `git fetch`, `git gc`, `git prune`, or deletes `.lock` files.
@@ -23,21 +24,21 @@ This document describes how Hypomnema stores, updates, verifies, and inspects `r
 
 Before writing, `Publish` verifies:
 
-- `refs/heads/forge-history` is not a symbolic ref and has no colliding `refs/heads/forge-history/*` refs.
-- Neither main/bare `HEAD` nor any linked worktree `HEAD` (including unborn `HEAD`) targets `refs/heads/forge-history`.
+- The selected archive ref is direct and has no descendant refs in its namespace.
+- Neither main/bare `HEAD` nor any linked worktree `HEAD` (including unborn `HEAD`) targets the selected archive ref.
 - Existing local or remote-tracking archive tips form a single-parent linear chain with one 0-parent orphan root, carry valid `manifest.json` at both root and tip, and share no ancestry with source `HEAD`.
 - Origin `provider`, `instance`, and `repository_id` match the previous tip. Slug changes require the old slug in `aliases`. Changes to `owner_id` or `visibility` pause until `--allow-owner-change` is supplied.
 - Unknown additive v1 fields present in the previous tip are preserved or the write fails closed.
-- **Optimistic parent pinning (`ExpectedParentOID`):** Callers performing long network crawls pin the commit OID loaded before collection (`""` requires an uninitialized archive with no local or remote-tracking tips). If another writer advances `refs/heads/forge-history` or introduces a remote-tracking archive mid-run, `Publish` fails closed with `ErrConcurrentModification` before creating a commit instead of silently overwriting newer records or checkpoints.
+- **Optimistic parent pinning (`ExpectedParentOID`):** Callers performing long network crawls pin the commit OID loaded before collection (`""` requires an uninitialized archive with no local or remote-tracking tips). If another writer advances the selected archive or introduces a matching remote-tracking archive mid-run, `Publish` fails closed with `ErrConcurrentModification` before creating a commit instead of silently overwriting newer records or checkpoints.
 - **Helper queries:** `RemoteURL` resolves a single unambiguous configured fetch URL without contacting the network. `LoadSnapshot` reads and strictly validates the selected archive snapshot offline.
 
 ## Remote-tracking discovery and disclosure
 
-- On first write when no local `refs/heads/forge-history` exists:
-  - If a compatible `refs/remotes/*/forge-history` tip exists, Hypomnema continues that history instead of creating a second root.
+- When no local branch exists for the selected archive:
+  - If a compatible tracking tip exists for the selected branch, `sync` continues that history. `archive` requires an unused target.
   - If remote-tracking archive tips diverge, publication stops.
-  - If no local or remote archive exists, `--acknowledge-disclosure` is required before creating the root commit.
-- When a local branch exists, writes stop if local history is behind or diverged from any `refs/remotes/*/forge-history` tip.
+  - If no matching local or tracking archive exists, `--acknowledge-disclosure` is required before creating the root commit.
+- When a local branch exists, writes stop if local history is behind or diverged from any tracking tip with the same branch name. Symbolic tracking refs for that branch are rejected, including dangling refs at configured remotes.
 
 ## Incremental tree construction and atomic ref transaction
 
@@ -49,9 +50,9 @@ Before writing, `Publish` verifies:
    - Send `start`, wait for `start: ok`.
    - Send `create` (new ref) or `update <new> <old>` (existing ref) and `prepare`, wait for `prepare: ok`.
    - Recheck symbolic ref status and worktree occupancy while prepared.
-   - Send `commit`, wait for `commit: ok`, and read back `refs/heads/forge-history`.
+   - Confirm the context is active, send `commit`, wait for `commit: ok`, and read back the selected ref.
 6. On failure, close `stdin` and wait for child exit before reading `stderr` and classifying errors (`ErrHookRejected`, `ErrConcurrentModification`, `ErrLockContention`), preserving `context.Canceled` chains.
-7. On lost commit acknowledgment or cancellation around the commit check, re-read `refs/heads/forge-history` using `context.WithoutCancel` with a short timeout. Return an explicit committed/verified-unchanged/unverified outcome and treat the write as succeeded only if the ref points to the candidate commit or a descendant; report the committed tip when cancellation races with an applied update.
+7. On lost commit acknowledgment or cancellation around the commit check, re-read the selected ref using `context.WithoutCancel` with a short timeout. Return an explicit committed/verified-unchanged/unverified outcome and treat the write as succeeded only if the ref points to the candidate commit or a descendant; report the committed tip when cancellation races with an applied update.
 8. Both filesystem hooks and named config `reference-transaction` hooks (Git 2.54+) are respected. Stale `.lock` files are never deleted automatically.
 
 ## Offline archive status
@@ -71,15 +72,15 @@ Both commands read local Git data. Tracking tips may be stale. The last capture 
 
 ## Push-risk warnings and intentional sharing
 
-`InspectPushRisks` reads effective Git config without modifying it (passing `--` before remote names to `git remote get-url`) and warns about:
+`InspectPushRisks` reads effective Git config without modifying it (passing `--` before remote names to `git remote get-url`) and checks the branch selected for publication:
 
 - `push.default=matching`
 - `remote.<name>.mirror=true`
 - wildcard or broad positive `remote.<name>.push` refspecs (negative exclusions such as `^refs/heads/forge-history` are ignored)
-- explicit positive `remote.<name>.push` refspecs targeting `forge-history`, `refs/heads/forge-history`, or source shorthand `heads/forge-history` (`explicit_archive_push_refspec`)
-- `branch.forge-history.remote` or `branch.forge-history.pushRemote` tracking config (`archive_tracking_configured`)
+- explicit positive `remote.<name>.push` refspecs targeting the selected branch by name or full ref, or using the source shorthand `heads/<branch>` (`explicit_archive_push_refspec`)
+- `branch.<branch>.remote` or `branch.<branch>.pushRemote` tracking config (`archive_tracking_configured`)
 - multiple push URLs or push URLs rewritten via `pushurl`, `insteadOf`, or `pushInsteadOf` (credentials redacted)
-- existing `refs/remotes/<name>/forge-history` refs
+- existing `refs/remotes/<remote>/<branch>` refs
 
 `Verify` reports integrity separately from freshness, coverage, uncertainty (`unconfirmed_by_reason`), and known exclusions (`excluded_families`). `Status` reports freshness and coverage from the manifest. When multiple remote-tracking archives diverge without a local branch, both report `sync_state: "remotes_diverged"` without error or integrity failure so operators can inspect candidates and push risks offline. `ListItems` orders issues numerically, followed by pull requests numerically.
 

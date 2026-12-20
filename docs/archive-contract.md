@@ -1,6 +1,8 @@
 # Archive format v1
 
-This document defines the canonical on-disk structure, validation rules, coverage semantics, and generated Markdown contract stored on `refs/heads/forge-history`.
+This document defines the canonical on-disk structure, validation rules, coverage semantics, and generated Markdown contract stored on each archive branch. The default is `refs/heads/forge-history`.
+
+Each explicitly selected `refs/heads/forge-history-<name>` branch uses the same v1 tree layout. Its manifest binds the history to one provider, instance, and repository ID. Record paths and pull request numbers are relative to that tree. Repository aliases, access, coverage, checkpoints, and uncertainty belong to that history.
 
 ## Tree layout
 

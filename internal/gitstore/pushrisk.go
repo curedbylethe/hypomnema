@@ -10,7 +10,7 @@ import (
 
 var scpCredRe = regexp.MustCompile(`^([^/@:\s]+):([^/@\s]+)@`)
 
-// PushRisk describes a configured Git push behavior that could unintentionally publish forge-history.
+// PushRisk describes a configured Git push behavior that could unintentionally publish the selected archive.
 type PushRisk struct {
 	Remote  string `json:"remote,omitempty"`
 	Kind    string `json:"kind"`
@@ -26,7 +26,7 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 		if strings.TrimSpace(string(defOut)) == "matching" {
 			risks = append(risks, PushRisk{
 				Kind:    "push_default_matching",
-				Message: "push.default=matching may push forge-history if present on a remote; prefer explicit refspecs",
+				Message: fmt.Sprintf("push.default=matching may push %s if present on a remote; prefer explicit refspecs", s.archiveBranch),
 			})
 		}
 	}
@@ -44,7 +44,7 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 						risks = append(risks, PushRisk{
 							Remote:  remote,
 							Kind:    "mirror_remote",
-							Message: fmt.Sprintf("remote %q has mirror=true and will push %s automatically on git push", remote, "refs/heads/forge-history"),
+							Message: fmt.Sprintf("remote %q has mirror=true and will push %s automatically on git push", remote, s.ArchiveRef()),
 						})
 					}
 				}
@@ -58,13 +58,13 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 							risks = append(risks, PushRisk{
 								Remote:  remote,
 								Kind:    "wildcard_push_refspec",
-								Message: fmt.Sprintf("remote %q has broad push refspec %q that may include forge-history", remote, spec),
+								Message: fmt.Sprintf("remote %q has broad push refspec %q that may include %s", remote, spec, s.archiveBranch),
 							})
-						} else if refspecTargetsArchive(spec) {
+						} else if refspecTargetsArchive(spec, s.archiveBranch) {
 							risks = append(risks, PushRisk{
 								Remote:  remote,
 								Kind:    "explicit_archive_push_refspec",
-								Message: fmt.Sprintf("remote %q has explicit push refspec %q targeting forge-history", remote, spec),
+								Message: fmt.Sprintf("remote %q has explicit push refspec %q targeting %s", remote, spec, s.archiveBranch),
 							})
 						}
 					}
@@ -94,23 +94,24 @@ func (s *Store) InspectPushRisks(ctx context.Context) []PushRisk {
 					})
 				}
 
-				if oid, exists, err := s.ResolveRefStrict(ctx, "refs/remotes/"+remote+"/forge-history"); err == nil && exists {
+				trackingRef := trackingStatusPrefix + remote + "/" + s.archiveBranch
+				if oid, exists, err := s.ResolveRefStrict(ctx, trackingRef); err == nil && exists {
 					risks = append(risks, PushRisk{
 						Remote:  remote,
 						Kind:    "existing_remote_archive",
-						Message: fmt.Sprintf("remote-tracking ref refs/remotes/%s/forge-history already exists (%s)", remote, oid),
+						Message: fmt.Sprintf("remote-tracking ref %s already exists (%s)", trackingRef, oid),
 					})
 				}
 			}
 		}
 	}
-	for _, key := range []string{"branch.forge-history.remote", "branch.forge-history.pushRemote"} {
+	for _, key := range []string{"branch." + s.archiveBranch + ".remote", "branch." + s.archiveBranch + ".pushRemote"} {
 		if out, err := s.run(ctx, nil, nil, "config", "--get", key); err == nil {
 			if val := strings.TrimSpace(string(out)); val != "" {
 				risks = append(risks, PushRisk{
 					Remote:  val,
 					Kind:    "archive_tracking_configured",
-					Message: fmt.Sprintf("%s=%q configures default push tracking for forge-history", key, val),
+					Message: fmt.Sprintf("%s=%q configures default push tracking for %s", key, val, s.archiveBranch),
 				})
 			}
 		}
@@ -128,14 +129,14 @@ func (s *Store) InspectPushRiskWarnings(ctx context.Context) []string {
 	return out
 }
 
-func refspecTargetsArchive(spec string) bool {
+func refspecTargetsArchive(spec, branch string) bool {
 	s := strings.TrimPrefix(spec, "+")
 	src, dst, hasColon := strings.Cut(s, ":")
 	sourceMatches := func(ref string) bool {
-		return ref == "forge-history" || ref == "refs/heads/forge-history" || ref == "heads/forge-history"
+		return ref == branch || ref == localStatusPrefix+branch || ref == "heads/"+branch
 	}
 	destMatches := func(ref string) bool {
-		return ref == "forge-history" || ref == "refs/heads/forge-history"
+		return ref == branch || ref == localStatusPrefix+branch
 	}
 	if hasColon {
 		return sourceMatches(src) || destMatches(dst)

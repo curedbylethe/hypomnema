@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -420,7 +421,7 @@ func TestRefspecTargetsArchiveAcceptedForms(t *testing.T) {
 		{"main", false},
 	}
 	for _, tc := range cases {
-		if got := refspecTargetsArchive(tc.spec); got != tc.want {
+		if got := refspecTargetsArchive(tc.spec, archive.ArchiveBranch); got != tc.want {
 			t.Errorf("refspecTargetsArchive(%q) = %t, want %t", tc.spec, got, tc.want)
 		}
 	}
@@ -567,4 +568,105 @@ func TestListItemsNumericOrderAndStatusRemotesDiverged(t *testing.T) {
 	if vrepDiv.SyncState != "remotes_diverged" || len(vrepDiv.IntegrityErrors) != 0 {
 		t.Fatalf("expected remotes_diverged without integrity errors, got %+v", vrepDiv)
 	}
+}
+
+func TestNamedArchivePublicationGuards(t *testing.T) {
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	git := func(args ...string) string {
+		t.Helper()
+		return runGitTest(t, dir, env, args...)
+	}
+	open := func(name string) *Store {
+		t.Helper()
+		s, err := Open(ctx, dir, OpenOptions{Env: env, ArchiveName: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	old, named := open(""), open("mirror")
+	base := loadFixture(t, "v1_baseline")
+	oldPub, err := old.Publish(ctx, base, PublishOptions{AcknowledgeDisclosure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Manifest.Origin.RepositoryID = "56789"
+	root, err := named.Publish(ctx, base, PublishOptions{AcknowledgeDisclosure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := named.ArchiveRef()
+	update := cloneSnapshotWithLabelName(t, base, "mirror update")
+	assertTips := func(want string) {
+		t.Helper()
+		if got := git("rev-parse", ref); got != want {
+			t.Fatalf("%s = %s, want %s", ref, got, want)
+		}
+		if got := git("rev-parse", archive.ArchiveRef); got != oldPub.TipOID {
+			t.Fatalf("default archive moved from %s to %s", oldPub.TipOID, got)
+		}
+	}
+	reject := func(ctx context.Context, opts PublishOptions, want error, tip string) {
+		t.Helper()
+		if _, err := named.Publish(ctx, update, opts); !errors.Is(err, want) {
+			t.Fatalf("expected %v, got %v", want, err)
+		}
+		assertTips(tip)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reject(canceled, PublishOptions{AfterPrepareHook: func(context.Context, *exec.Cmd, io.WriteCloser) error {
+		cancel()
+		return nil
+	}}, context.Canceled, root.TipOID)
+
+	hookPath := filepath.Join(named.CommonDir, "hooks", "reference-transaction")
+	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reject(ctx, PublishOptions{}, ErrHookRejected, root.TipOID)
+	if err := os.Remove(hookPath); err != nil {
+		t.Fatal(err)
+	}
+
+	worktree := filepath.Join(t.TempDir(), "mirror")
+	git("worktree", "add", worktree, "forge-history-mirror")
+	reject(ctx, PublishOptions{}, ErrBranchCheckedOut, root.TipOID)
+	git("worktree", "remove", worktree)
+
+	git("remote", "add", "team/backup", "https://example.invalid/backup")
+	const trackingRef = "refs/remotes/team/backup/forge-history-mirror"
+	git("symbolic-ref", trackingRef, "refs/heads/missing")
+	reject(ctx, PublishOptions{}, ErrSymbolicRef, root.TipOID)
+	git("symbolic-ref", "--delete", trackingRef)
+	git("symbolic-ref", "refs/remotes/team/backup/forge-history", "refs/heads/missing")
+
+	advanced, err := named.Publish(ctx, update, PublishOptions{ExpectedParentOID: &root.TipOID})
+	if err != nil || !advanced.Changed || advanced.ParentOID != root.TipOID {
+		t.Fatalf("selected publish: %+v, %v", advanced, err)
+	}
+	reject(ctx, PublishOptions{ExpectedParentOID: &root.TipOID}, ErrConcurrentModification, advanced.TipOID)
+
+	git("update-ref", trackingRef, oldPub.TipOID)
+	reject(ctx, PublishOptions{}, ErrDivergedHistory, advanced.TipOID)
+	git("update-ref", trackingRef, advanced.TipOID)
+	git("update-ref", ref, root.TipOID)
+	reject(ctx, PublishOptions{}, ErrLocalBehindRemote, root.TipOID)
+	git("update-ref", "-d", ref)
+
+	continued, err := named.Publish(ctx, update, PublishOptions{ExpectedParentOID: &advanced.TipOID})
+	if err != nil || continued.SeededFromRemote != trackingRef || continued.Initialized {
+		t.Fatalf("selected tracking continuation: %+v, %v", continued, err)
+	}
+	assertTips(advanced.TipOID)
+
+	git("update-ref", "-d", ref)
+	git("symbolic-ref", ref, archive.ArchiveRef)
+	reject(ctx, PublishOptions{}, ErrSymbolicRef, oldPub.TipOID)
+	git("symbolic-ref", "--delete", ref)
+	source := git("rev-parse", "HEAD")
+	git("update-ref", ref, source)
+	reject(ctx, PublishOptions{}, ErrUnrelatedBranch, source)
 }
