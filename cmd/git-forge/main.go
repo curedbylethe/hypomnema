@@ -385,6 +385,14 @@ func actionableHint(err error, accessClass string) string {
 		return "switch HEAD/worktrees away from forge-history before writing to the archive"
 	case errors.Is(err, gitstore.ErrHookRejected):
 		return "inspect repository reference-transaction hooks reported by 'git forge status'"
+	case errors.Is(err, gitstore.ErrSymbolicRef):
+		return "refs/heads/forge-history is a symbolic ref; replace it with a direct archive branch or remove the symref before retrying"
+	case errors.Is(err, gitstore.ErrInvalidArchive):
+		return "run 'git forge status' or 'git forge verify' to inspect the archive; create one with 'git forge archive --acknowledge-disclosure' if it does not exist"
+	case errors.Is(err, gitstore.ErrMissingObjects):
+		return "fetch the missing archive objects from the reviewed remote or restore from a backup, then re-run 'git forge verify'"
+	case errors.Is(err, github.ErrNotFound):
+		return "check the repository slug and token read access, and confirm the requested record or endpoint still exists"
 	case errors.Is(err, gitstore.ErrHostileEnvironment):
 		return "unset inherited GIT_* override environment variables before running git forge"
 	case errors.Is(err, github.ErrSaturatedTimestamp):
