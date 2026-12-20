@@ -15,7 +15,7 @@ import (
 
 var (
 	ErrSharedRepositoryNotAcknowledged = errors.New("shared Jujutsu repository risk requires acknowledgment for the selected ref")
-	ErrSharedRepositoryChanged         = errors.New("shared repository markers changed during publication")
+	ErrSharedRepositoryChanged         = errors.New("shared repository state changed during publication")
 )
 
 // SharedRepositoryMarker describes a Jujutsu marker found at a worktree root.
@@ -331,7 +331,7 @@ func (s *Store) checkSharedRepository(ctx context.Context, ref string, opts Publ
 		return nil, err
 	}
 	if opts.ExpectedSharedRepositoryState != "" && opts.ExpectedSharedRepositoryState != report.State {
-		return report, fmt.Errorf("%w: repository sharing state changed during collection (expected %s, got %s)", ErrSharedRepositoryChanged, opts.ExpectedSharedRepositoryState, report.State)
+		return report, fmt.Errorf("%w: repository sharing state changed concurrently during collection (expected %s, got %s)", ErrSharedRepositoryChanged, opts.ExpectedSharedRepositoryState, report.State)
 	}
 	if opts.AcknowledgeSharedRepositoryRef != "" && opts.AcknowledgeSharedRepositoryRef != ref {
 		return report, fmt.Errorf("%w: acknowledgment names %s but selected ref is %s", ErrSharedRepositoryNotAcknowledged, opts.AcknowledgeSharedRepositoryRef, ref)
