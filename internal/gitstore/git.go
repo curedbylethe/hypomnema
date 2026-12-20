@@ -180,9 +180,13 @@ func (s *Store) ResolveRefStrict(ctx context.Context, ref string) (oid string, e
 	return "", false, nil
 }
 
-// IsSymbolicRef reports whether ref is a symbolic ref without dereferencing it.
+// IsSymbolicRef reports whether ref is symbolic and returns its resolved target.
 func (s *Store) IsSymbolicRef(ctx context.Context, ref string) (bool, string, error) {
-	out, err := s.run(ctx, nil, nil, "symbolic-ref", "-q", ref)
+	return s.symbolicRef(ctx, ref, "--recurse")
+}
+
+func (s *Store) symbolicRef(ctx context.Context, ref, mode string) (bool, string, error) {
+	out, err := s.run(ctx, nil, nil, "symbolic-ref", "-q", mode, ref)
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {

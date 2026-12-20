@@ -122,7 +122,7 @@ func (s *Store) statusRefs(ctx context.Context, selected string) ([]statusRef, e
 			if seen[ref] {
 				continue
 			}
-			symbolic, target, err := s.IsSymbolicRef(ctx, ref)
+			symbolic, target, err := s.symbolicRef(ctx, ref, "--no-recurse")
 			if err != nil {
 				return nil, err
 			}

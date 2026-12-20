@@ -137,6 +137,22 @@ func TestStatusScopesExplicitArchive(t *testing.T) {
 	if after := runGitTest(t, dir, env, "show-ref"); after != before {
 		t.Fatalf("offline status changed refs: before=%q after=%q", before, after)
 	}
+
+	runGitTest(t, dir, env, "symbolic-ref", absent, symbolic)
+	assertStatus(local, "unknown", old.TipOID, 0)
+	all, err = s.StatusAll(ctx)
+	if err != nil {
+		t.Fatalf("inventory with a symbolic cycle: %v", err)
+	}
+	for _, entry := range all.Archives {
+		if entry.Ref == symbolic {
+			if entry.SyncState != "invalid" || len(entry.Warnings) == 0 {
+				t.Fatalf("symbolic cycle was trusted: %+v", entry)
+			}
+			return
+		}
+	}
+	t.Fatalf("inventory omitted symbolic cycle at %s", symbolic)
 }
 
 func TestStatusRejectsIncompleteManifest(t *testing.T) {
