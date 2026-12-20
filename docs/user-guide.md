@@ -94,6 +94,8 @@ Hypomnema checks token sources in this order:
 3. `GITHUB_TOKEN`
 4. `GH_TOKEN`
 
+If you use a token file, pass `--token-file <path>` on every `archive` and `sync` run, including `sync --full`.
+
 Example with a private token file:
 
 ```sh

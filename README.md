@@ -24,7 +24,7 @@ The version line starts with `hypomnema git-forge`. For Windows, manual installs
 
 ## Archive a repository
 
-Run these commands from a clone whose `origin` points to the GitHub.com repository you want to archive. For a private repository or a larger public repository, [set up a read-only token](docs/user-guide.md#2-authentication) first.
+Run these commands from a clone whose `origin` points to the GitHub.com repository you want to archive. For a private repository or a larger public repository, [set up a read-only token](docs/user-guide.md#2-authentication) first. If you use a token file, add `--token-file <path>` to every `archive` and `sync` command, including `sync --full`.
 
 ```sh
 git forge status
