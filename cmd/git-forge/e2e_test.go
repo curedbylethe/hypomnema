@@ -704,3 +704,182 @@ func TestE2EIndependentNamedArchives(t *testing.T) {
 	}
 	assertE2ESourceState(t, oldState, captureE2ESourceState(t, dir, env))
 }
+
+func TestE2EOfflineMigrationRecovery(t *testing.T) {
+	t.Setenv("HYPOMNEMA_GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+
+	dir, env := initE2ERepo(t)
+	git := func(repo string, args ...string) string {
+		t.Helper()
+		out, err := runCmd(t, repo, env, "git", args...)
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	forge := func(repo, api, cmd string, args ...string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		code := runWithConfig(append([]string{cmd, "--repo-dir", repo}, args...), cliConfig{apiBaseURL: api}, &out, &stderr)
+		if code != 0 {
+			t.Fatalf("%s %v returned %d\n%s\n%s", cmd, args, code, &out, &stderr)
+		}
+		return strings.TrimSpace(out.String())
+	}
+	inventory := func(repo string) map[string]gitstore.ArchiveRefStatus {
+		t.Helper()
+		raw := forge(repo, "", "status", "--all", "--json")
+		var report gitstore.ArchiveInventory
+		if err := json.Unmarshal([]byte(raw), &report); err != nil || report.RemoteFreshness != "unknown" {
+			t.Fatalf("invalid offline inventory: %v\n%s", err, raw)
+		}
+		refs := make(map[string]gitstore.ArchiveRefStatus)
+		for _, row := range report.Archives {
+			if row.Origin == nil || row.OID == "" {
+				t.Fatalf("unreadable archive in recovery inventory: %+v", row)
+			}
+			refs[row.Ref] = row
+		}
+		return refs
+	}
+
+	// Start with the incremental fixture shipped in v0.1.0, plus additive v1 fields.
+	fixture, err := archive.LoadFixtureDir(filepath.Join("..", "..", "internal", "archive", "testdata", "v1_incremental"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.Manifest.Extra = map[string]json.RawMessage{"migration_note": json.RawMessage(`"released v1 history"`)}
+	fixture.PullRequests[0].Extra = map[string]json.RawMessage{"migration_note": json.RawMessage(`"original discussion"`)}
+	ctx := context.Background()
+	st, err := gitstore.Open(ctx, dir, gitstore.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := st.Publish(ctx, fixture, gitstore.PublishOptions{AcknowledgeDisclosure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldSource := newE2EMockServer(t)
+	oldSource.mu.Lock()
+	oldSource.repoID = github.FlexibleID(fixture.Manifest.Origin.RepositoryID)
+	oldSource.ownerID = fixture.Manifest.Origin.OwnerID
+	oldSource.serverTime = oldSource.serverTime.Add(10 * time.Minute)
+	oldSource.mu.Unlock()
+	forge(dir, oldSource.srv.URL, "sync")
+	if git(dir, "rev-parse", archive.ArchiveRef+"^") != seed.TipOID {
+		t.Fatal("original source did not continue the released fixture")
+	}
+	oldTip := git(dir, "rev-parse", archive.ArchiveRef)
+	oldPR := git(dir, "show", archive.ArchiveRef+":pulls/42/record.json")
+	oldManifest := git(dir, "show", archive.ArchiveRef+":manifest.json")
+	if !strings.Contains(oldPR, "original discussion") || !strings.Contains(oldManifest, "released v1 history") {
+		t.Fatal("original sync lost additive v1 fields")
+	}
+
+	newSource := newE2EMockServer(t)
+	newSource.mu.Lock()
+	newSource.slug = "acme/replacement"
+	newSource.pullBody = "Replacement discussion before cutover"
+	newSource.mu.Unlock()
+	const namedBranch = "forge-history-replacement"
+	const namedRef = "refs/heads/" + namedBranch
+	git(dir, "remote", "add", "replacement", "https://github.com/acme/replacement.git")
+	sourceState := captureE2ESourceState(t, dir, env)
+	forge(dir, newSource.srv.URL, "archive", "--archive-name", "replacement", "--remote", "replacement", "--acknowledge-disclosure")
+	newRoot := git(dir, "rev-parse", namedRef)
+
+	oldSource.srv.Close()
+	const newBody = "Replacement discussion after cutover"
+	newSource.mu.Lock()
+	newSource.serverTime = newSource.serverTime.Add(10 * time.Minute)
+	newSource.pullBody = newBody
+	newSource.mu.Unlock()
+	forge(dir, newSource.srv.URL, "sync", "--full", "--archive-name", "replacement", "--remote", "replacement")
+	if git(dir, "rev-parse", namedRef+"^") != newRoot || !strings.Contains(git(dir, "show", namedRef+":pulls/42/record.json"), newBody) {
+		t.Fatal("replacement sync did not extend its own history with the updated PR")
+	}
+	if git(dir, "rev-parse", archive.ArchiveRef) != oldTip {
+		t.Fatal("replacement sync changed the original archive")
+	}
+	newSource.srv.Close()
+	assertE2ESourceState(t, sourceState, captureE2ESourceState(t, dir, env))
+
+	expected := inventory(dir)
+	if len(expected) != 2 || expected[archive.ArchiveRef].OID != oldTip ||
+		expected[archive.ArchiveRef].Origin.RepositoryID != fixture.Manifest.Origin.RepositoryID ||
+		expected[namedRef].OID != git(dir, "rev-parse", namedRef) ||
+		expected[namedRef].Origin.RepositoryID != newSource.repoID.String() {
+		t.Fatalf("wrong pre-transfer inventory: %+v", expected)
+	}
+
+	scratch := t.TempDir()
+	destination := filepath.Join(scratch, "destination.git")
+	git(scratch, "init", "--bare", "-b", "main", destination)
+	git(dir, "push", destination, "refs/heads/main:refs/heads/main", archive.ArchiveRef+":"+archive.ArchiveRef)
+	incomplete := filepath.Join(scratch, "incomplete")
+	git(scratch, "clone", "--no-local", destination, incomplete)
+
+	git(dir, "push", destination, namedRef+":"+namedRef)
+	full := filepath.Join(scratch, "full")
+	git(scratch, "clone", "--no-local", destination, full)
+	if err := os.Rename(destination, filepath.Join(scratch, "offline.git")); err != nil {
+		t.Fatal(err)
+	}
+
+	tracking := "refs/remotes/origin/"
+	incompleteRefs := inventory(incomplete)
+	if out := forge(incomplete, "", "verify"); !strings.Contains(out, "Integrity: PASS") {
+		t.Fatalf("expected the default archive alone to verify: %s", out)
+	}
+	if len(incompleteRefs) != 1 || incompleteRefs[tracking+"forge-history"].OID != expected[archive.ArchiveRef].OID ||
+		incompleteRefs[tracking+namedBranch].Ref != "" {
+		t.Fatalf("expected inventory to show only the default archive: %+v", incompleteRefs)
+	}
+
+	bundle := filepath.Join(scratch, "archives.bundle")
+	git(dir, "bundle", "create", bundle, archive.ArchiveRef, namedRef)
+	restored := filepath.Join(scratch, "restored")
+	git(scratch, "init", "-b", "main", restored)
+	git(restored, "bundle", "verify", bundle)
+	git(restored, "fetch", bundle, archive.ArchiveRef+":"+archive.ArchiveRef, namedRef+":"+namedRef)
+
+	for _, recovery := range []struct {
+		name, repo, prefix string
+	}{
+		{"full-clone", full, tracking},
+		{"bundle", restored, "refs/heads/"},
+	} {
+		t.Run(recovery.name, func(t *testing.T) {
+			actual := inventory(recovery.repo)
+			if len(actual) != len(expected) {
+				t.Fatalf("got %d archive refs, want %d", len(actual), len(expected))
+			}
+			for localRef, want := range expected {
+				ref := recovery.prefix + strings.TrimPrefix(localRef, "refs/heads/")
+				got := actual[ref]
+				if got.OID != want.OID || got.Origin.RepositoryID != want.Origin.RepositoryID {
+					t.Fatalf("%s: got %+v, want tip %s and repo ID %s", ref, got, want.OID, want.Origin.RepositoryID)
+				}
+				if out := forge(recovery.repo, "", "verify", "--ref", ref); !strings.Contains(out, "Integrity: PASS") {
+					t.Fatalf("%s: %s", ref, out)
+				}
+				body := newBody
+				if localRef == archive.ArchiveRef {
+					body = "Closes #17."
+					if git(recovery.repo, "show", ref+":manifest.json") != oldManifest ||
+						git(recovery.repo, "show", ref+":pulls/42/record.json") != oldPR {
+						t.Fatalf("%s changed the original manifest or record", ref)
+					}
+				}
+				cli := forge(recovery.repo, "", "inspect", "--ref", ref, "pr", "42")
+				plain := git(recovery.repo, "show", ref+":pulls/42/README.md")
+				if cli != plain || !strings.Contains(cli, body) {
+					t.Fatalf("%s: unexpected offline PR transcript\n%s", ref, cli)
+				}
+			}
+		})
+	}
+}

@@ -57,6 +57,8 @@ Initial capture (`git forge archive --acknowledge-disclosure`) runs preflight an
   - Feature-flag flip (`has_issues` or `has_pull_requests` `true -> false`) promotes to full reconciliation and fails closed (`ErrFeatureDisabled`) if records vanish without confirmed deletion or transfer. `false -> true` enablement backfills the affected families, and any preflight/postflight feature-flag difference aborts with `ErrFeatureFlagsChanged` so the next run observes the transition.
 - **Optimistic concurrency:** `archive` pins `ExpectedParentOID = ""` and `sync` pins the loaded commit OID before network collection, so any concurrent writer advancing `refs/heads/forge-history` mid-crawl causes publication to fail closed with `ErrConcurrentModification`.
 
+Before a fork detaches or a repository moves, reconcile each still-accessible GitHub.com source and review its coverage. Use the [migration procedure](user-guide.md#migration-and-offline-recovery) to decide which archive to continue and verify the transferred histories. Hypomnema can read existing archives offline after a move to another provider. Its collector remains scoped to GitHub.com.
+
 ## Remaining limitations
 
 - GitHub REST offers no shared snapshot token across endpoints (`non_atomic_remote_scan`).

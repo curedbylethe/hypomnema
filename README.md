@@ -54,7 +54,7 @@ git forge verify --ref refs/heads/forge-history-replacement
 
 Each branch keeps its own GitHub repository ID and capture history. Use the same name on every update. Changing a Git remote does not change the selected archive branch.
 
-Use `git forge status --all` to inventory archive refs before moving them. Use `git forge status --ref <full-ref>` to check a single archive. Tracking refs show cached Git state. The inventory includes the last capture window and coverage for each readable tip.
+Use `git forge status --all` to inventory archive refs before moving them. Use `git forge status --ref <full-ref>` to check a single archive. Tracking refs show cached Git state. The inventory includes the last capture window and coverage for each readable tip. Follow the [migration and offline recovery procedure](docs/user-guide.md#migration-and-offline-recovery) to transfer and verify every intended history.
 
 Use `git forge inspect list` to find items offline, then `git forge inspect issue <number>` or `git forge inspect pr <number>` to read one. You can also [browse and search with plain Git](docs/user-guide.md#5-offline-inspection-and-independent-discovery).
 

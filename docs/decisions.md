@@ -95,3 +95,7 @@ Explicit status compares local and cached tracking copies that share a branch na
 - **Decision:** Use `--archive-name <name>` to select `refs/heads/forge-history-<name>` for `archive` and `sync`. The selection governs local and tracking checks, push warnings, snapshot loading, and the ref update.
 - **Rationale:** Replacement repositories and mirrors can reuse pull request numbers. Independent v1 histories preserve both sets of records and capture state. The repository ID in the manifest keeps each history bound to one source.
 - **Alternatives considered:** Automatic selection from the remote can change the write destination after a URL change. Nesting branches under `forge-history/` conflicts with the default Git ref. A new archive layout would require reader changes.
+
+## D-17: Verify archive migrations against a saved inventory
+
+Record the intended refs, repository identities, and tip OIDs outside the archive before a move. Compare those entries after cloning or restoring an explicit-ref bundle. A valid archive tip can prove its own integrity, while a saved inventory also detects omitted histories. Keep each v1 history independent and use manual Git operations to transfer it.

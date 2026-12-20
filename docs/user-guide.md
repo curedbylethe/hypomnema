@@ -338,6 +338,76 @@ git push origin refs/heads/forge-history:refs/heads/forge-history
 - Shallow clones fail `git forge verify` (`Shallow: true`) because full archive history portability cannot be confirmed. Single-branch clones may omit `forge-history`; fetch it explicitly with `git fetch origin refs/heads/forge-history:refs/remotes/origin/forge-history` before running `archive` so you do not create a second root.
 - For v0.1.0, designate a single writer clone at a time.
 
+
+### Migration and offline recovery
+
+#### Before a transfer or fork detachment
+
+1. Open representative PRs on the forge and identify their base repositories. GitHub lists a PR under the repository that owns its base, even when the head comes from a fork. A source-code remote or mirror can contain the same commits and have a different set of discussions. Capture each repository that owns discussions you need.
+2. While authorized access remains, stop other archive writers and run `git forge sync --full` for each GitHub.com source you intend to move. Keep its original archive selection and use the matching `--remote` or `--repo`. If a source has no history yet, run `archive` with the appropriate name and review the disclosure before acknowledging it.
+3. Run `git forge verify --ref <full-ref>` for each intended tip. Check integrity, per-family coverage, exclusions, unconfirmed records, limitations, and representative transcripts. Compare expected PRs and discussions with what you can still see on the forge. A full run captures observations available to your account during the run.
+4. Save `git forge status --all --json` in a private place outside the repository. Record the intended entries by full ref, provider, instance, repository ID, and tip OID. Also record the slug, owner, visibility, approved audience, and capture time. If local and tracking tips differ, identify which verified tip you intend to transfer before proceeding. Keep this inventory with the backup and record a new inventory if any intended tip advances.
+
+#### Choose the archive by repository identity
+
+- **Same-ID transfer or rename.** Confirm the provider, instance, and repository ID still match and spot-check that PRs and discussions survived. Keep the existing archive branch and reconcile fully against the new source location. Review any owner or visibility change before supplying `--allow-owner-change`. If native IDs or records unexpectedly changed, pause collection and keep the pre-move backup.
+- **Replacement repository.** Preserve the old ref and baseline the replacement into a named branch, such as `forge-history-replacement`. Keep using that name when syncing the replacement. A reused slug with a different repository ID is a different source.
+- **Simultaneous mirrors.** Give each distinct repository that owns discussions its own archive branch and reconcile each independently. Multiple Git remotes carrying copies of the same archive use the same archive history.
+- **Cross-provider move.** Hypomnema collects from GitHub.com. After a move to another provider, the transferred v1 archive remains readable offline. Collection can continue only for GitHub.com sources that remain accessible. Git transfer does not import the archived discussions into the new forge's issue tracker.
+
+#### Transfer and restore all intended refs
+
+Review the complete reachable history of every branch, including edited-away content in old commits. Confirm the destination owner, visibility, access audience, and resolved push URLs. Treat bundles and inventories as private backups unless their audience is approved. Publication is a manual Git operation.
+
+The examples use the default and replacement archive branches. Substitute the exact refs from your inventory. If you hold only tracking refs, use the verified tracking ref as the source of the push or fetch and explicitly map it to the intended destination branch.
+
+**Full clone from an approved Git destination.** After transferring the source branches, push the reviewed archive branches separately, then make a fresh full clone.
+
+```sh
+git remote get-url --push --all destination
+git push destination \
+  refs/heads/forge-history:refs/heads/forge-history \
+  refs/heads/forge-history-replacement:refs/heads/forge-history-replacement
+git clone <destination-url> recovery-clone
+```
+
+The archive refs normally appear under `refs/remotes/origin/` in the clone. Single-branch clones and restricted fetch refspecs can omit them. From a non-shallow clone, fetch each missing archive explicitly while the destination is reachable. For example:
+
+```sh
+git fetch origin \
+  refs/heads/forge-history:refs/remotes/origin/forge-history \
+  refs/heads/forge-history-replacement:refs/remotes/origin/forge-history-replacement
+```
+
+**Self-contained archive bundle.** From a full repository with the verified local archive branches, list each intended archive ref by name. Use an absolute path in private storage. Use no revision ranges or exclusions so recovery requires no earlier objects.
+
+```sh
+bundle=/absolute/private/path/archives.bundle
+git bundle create "$bundle" refs/heads/forge-history refs/heads/forge-history-replacement
+git init -b main recovery-bundle
+git -C recovery-bundle bundle verify "$bundle"
+git -C recovery-bundle fetch "$bundle" \
+  refs/heads/forge-history:refs/heads/forge-history \
+  refs/heads/forge-history-replacement:refs/heads/forge-history-replacement
+```
+
+This bundle contains the two archive histories. Preserve source branches separately if you need to recover the code. If an archive exists only at a tracking ref, make a local branch at the verified tip in a disposable copy before bundling, or name the tracking ref in the bundle and map it to the intended branch on restore.
+
+#### Verify without the old host
+
+Run `git forge status --all --json` in the recovery repository. Match each saved entry to its destination ref, allowing for the planned mapping from `refs/heads/` to `refs/remotes/origin/` in a clone. Compare provider, instance, repository ID, and exact tip OID. Investigate any extra, missing, or mismatched entry before retiring the old repository. A successful `verify` for the default branch can coexist with a missing named branch.
+
+Run `git forge verify --ref <full-ref>` for each restored ref. Check a representative PR on each ref, including the same number on both when numbers overlap. For the bundle example:
+
+```sh
+git -C recovery-bundle forge inspect --ref refs/heads/forge-history pr 42
+git -C recovery-bundle forge inspect --ref refs/heads/forge-history-replacement pr 42
+git -C recovery-bundle show refs/heads/forge-history:pulls/42/README.md
+git -C recovery-bundle show refs/heads/forge-history-replacement:pulls/42/README.md
+```
+
+v0.1.0 can read a named v1 history with an explicit `--ref` for `verify` and `inspect`. Use plain Git to enumerate refs and inspect their manifests with that version. It lacks `status --all` and `--archive-name`, and its status and push diagnostics cover less of the named archive topology. Upgrade writers before resuming named archive syncs.
+
 ---
 
 ## 8. Troubleshooting

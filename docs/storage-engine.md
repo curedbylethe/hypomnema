@@ -91,7 +91,7 @@ git remote get-url --push --all origin
 git push origin refs/heads/forge-history:refs/heads/forge-history
 ```
 
-A normal full clone discovers `refs/remotes/origin/forge-history`. Offline `status`, `verify`, and `inspect` read that tracking ref directly without contacting the remote.
+A normal full clone receives the published default and named archive branches as tracking refs. Offline `status`, `verify`, and `inspect` read those refs without contacting the remote. Restricted fetches can omit archives. For an explicit transfer and a self-contained bundle restore, see [migration and offline recovery](user-guide.md#migration-and-offline-recovery).
 
 ## Sensitive data incident runbook
 
