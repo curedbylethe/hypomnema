@@ -86,7 +86,7 @@ func summarizeCoverageMeta(coverage map[string]archive.FamilyCoverage, unconfirm
 // refs/heads/forge-history, else a single discovered remote-tracking archive ref.
 func (s *Store) SelectArchiveRef(ctx context.Context, refOverride string) (ref string, oid string, err error) {
 	if refOverride != "" {
-		if isSym, target, symErr := s.IsSymbolicRef(ctx, refOverride); symErr != nil {
+		if isSym, target, symErr := s.directSymbolicRef(ctx, refOverride); symErr != nil {
 			return "", "", symErr
 		} else if isSym {
 			return "", "", fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, refOverride, target)
@@ -101,7 +101,7 @@ func (s *Store) SelectArchiveRef(ctx context.Context, refOverride string) (ref s
 		return refOverride, id, nil
 	}
 
-	if isSym, target, err := s.IsSymbolicRef(ctx, archive.ArchiveRef); err != nil {
+	if isSym, target, err := s.directSymbolicRef(ctx, archive.ArchiveRef); err != nil {
 		return "", "", err
 	} else if isSym {
 		return "", "", fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
@@ -143,7 +143,7 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	}
 	rep.PushRisks = s.InspectPushRisks(ctx)
 
-	if isSym, target, symErr := s.IsSymbolicRef(ctx, archive.ArchiveRef); symErr != nil {
+	if isSym, target, symErr := s.directSymbolicRef(ctx, archive.ArchiveRef); symErr != nil {
 		return rep, symErr
 	} else if isSym {
 		return rep, fmt.Errorf("%w: %s -> %s", ErrSymbolicRef, archive.ArchiveRef, target)
@@ -181,6 +181,9 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 	m, err := s.ReadManifest(ctx, oid)
 	if err != nil {
 		return rep, err
+	}
+	if err := archive.ValidateManifest(m); err != nil {
+		return rep, fmt.Errorf("%w: %s: %w", ErrInvalidArchive, ref, err)
 	}
 	rep.setManifest(m)
 	return rep, nil

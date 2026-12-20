@@ -81,7 +81,7 @@ func (s *Store) ListWorktrees(ctx context.Context) ([]WorktreeInfo, error) {
 // CheckBranchOwnership verifies refs/heads/forge-history is not symbolic, has no namespace
 // collision, and is not checked out or targeted by an unborn HEAD in the main repo or any worktree.
 func (s *Store) CheckBranchOwnership(ctx context.Context) error {
-	isSym, target, err := s.IsSymbolicRef(ctx, archive.ArchiveRef)
+	isSym, target, err := s.directSymbolicRef(ctx, archive.ArchiveRef)
 	if err != nil {
 		return err
 	}
@@ -131,8 +131,7 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 			continue
 		}
 		// Double-check unborn HEAD inside linked worktree when porcelain omits branch.
-		out, wtErr := runCmd(ctx, s.GitBin, s.BaseEnv, "", nil,
-			"--no-replace-objects", "--no-lazy-fetch", "-C", wt.Path, "symbolic-ref", "-q", "HEAD")
+		out, wtErr := s.runInRepo(ctx, "-C", wt.Path, "symbolic-ref", "-q", "HEAD")
 		if wtErr == nil {
 			if strings.TrimSpace(string(out)) == archive.ArchiveRef {
 				return fmt.Errorf("%w: worktree %s HEAD targets %s", ErrBranchCheckedOut, wt.Path, archive.ArchiveRef)
@@ -257,27 +256,48 @@ func (s *Store) IsAncestor(ctx context.Context, ancestor, descendant string) (bo
 	return false, err
 }
 
-// DiscoverRemoteArchives finds and validates all refs/remotes/*/forge-history tracking refs.
+// DiscoverRemoteArchives validates cached tracking refs for the selected branch.
 func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCandidate, error) {
-	out, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)\t%(objectname)", "refs/remotes/*/forge-history")
+	archiveBranch := strings.TrimPrefix(archive.ArchiveRef, localStatusPrefix)
+	out, err := s.run(ctx, nil, nil, "remote")
 	if err != nil {
 		return nil, err
 	}
-	trimmed := strings.TrimSpace(string(out))
-	if trimmed == "" {
-		return nil, nil
+	remotes := strings.Fields(string(out))
+	out, err = s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes")
+	if err != nil {
+		return nil, err
 	}
-	var candidates []RemoteArchiveCandidate
-	for _, line := range strings.Split(trimmed, "\n") {
-		ref, oid, ok := strings.Cut(line, "\t")
-		if !ok {
-			continue
+	tips := make(map[string]string)
+	for _, line := range strings.Split(string(out), "\n") {
+		ref, oid, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t")
+		if ok && archiveStatusBranch(ref, remotes) == archiveBranch {
+			tips[ref] = oid
 		}
-		// Reject symbolic remote tracking refs.
-		if isSym, _, err := s.IsSymbolicRef(ctx, ref); err != nil {
+	}
+	// Enumeration omits dangling symbolic refs. Probe exact refs for configured remotes.
+	for _, remote := range remotes {
+		ref := trackingStatusPrefix + remote + "/" + archiveBranch
+		if _, ok := tips[ref]; !ok {
+			tips[ref] = ""
+		}
+	}
+	refs := make([]string, 0, len(tips))
+	for ref := range tips {
+		refs = append(refs, ref)
+	}
+	sort.Strings(refs)
+
+	var candidates []RemoteArchiveCandidate
+	for _, ref := range refs {
+		if symbolic, _, err := s.directSymbolicRef(ctx, ref); err != nil {
 			return nil, err
-		} else if isSym {
+		} else if symbolic {
 			return nil, fmt.Errorf("%w: remote-tracking ref %s is symbolic", ErrSymbolicRef, ref)
+		}
+		oid := tips[ref]
+		if oid == "" {
+			continue
 		}
 		if _, _, err := s.VerifyAncestryChain(ctx, oid); err != nil {
 			return nil, fmt.Errorf("remote archive %s invalid: %w", ref, err)
@@ -286,9 +306,11 @@ func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCand
 		if err != nil {
 			return nil, err
 		}
+		if err := archive.ValidateManifest(m); err != nil {
+			return nil, fmt.Errorf("remote archive %s invalid: %w", ref, err)
+		}
 		candidates = append(candidates, RemoteArchiveCandidate{Ref: ref, OID: oid, Origin: m.Origin})
 	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Ref < candidates[j].Ref })
 	return candidates, nil
 }
 

@@ -551,28 +551,10 @@ func (s *Snapshot) Validate() error {
 	}
 
 	// Validate unconfirmed record references.
-	seenUnconfirmed := make(map[string]bool, len(s.Manifest.Unconfirmed))
 	for _, u := range s.Manifest.Unconfirmed {
 		if !recordPaths[u.Path] {
 			return fmt.Errorf("%w: unconfirmed path %q does not resolve to a record in snapshot", ErrValidation, u.Path)
 		}
-		if seenUnconfirmed[u.Path] {
-			return fmt.Errorf("%w: duplicate unconfirmed entry for %q", ErrValidation, u.Path)
-		}
-		if _, err := parseRFC3339UTC(u.Since, "unconfirmed.since"); err != nil {
-			return err
-		}
-		if _, err := parseRFC3339UTC(u.LastSeen, "unconfirmed.last_seen"); err != nil {
-			return err
-		}
-		if err := validateEnum(u.Reason, "unconfirmed.reason",
-			"absent_in_full_scan", "probe_unavailable", "provider_deleted_410", "transferred"); err != nil {
-			return err
-		}
-		if strings.TrimSpace(u.Evidence) == "" {
-			return fmt.Errorf("%w: unconfirmed %q has empty evidence", ErrValidation, u.Path)
-		}
-		seenUnconfirmed[u.Path] = true
 	}
 
 	// Verify exact stored counts per coverage family.
@@ -672,6 +654,26 @@ func ValidateManifest(m *Manifest) error {
 	}
 	if m.Unconfirmed == nil {
 		return fmt.Errorf("%w: manifest.unconfirmed must be an array", ErrValidation)
+	}
+	seenUnconfirmed := make(map[string]bool, len(m.Unconfirmed))
+	for _, u := range m.Unconfirmed {
+		if seenUnconfirmed[u.Path] {
+			return fmt.Errorf("%w: duplicate unconfirmed entry for %q", ErrValidation, u.Path)
+		}
+		if _, err := parseRFC3339UTC(u.Since, "unconfirmed.since"); err != nil {
+			return err
+		}
+		if _, err := parseRFC3339UTC(u.LastSeen, "unconfirmed.last_seen"); err != nil {
+			return err
+		}
+		if err := validateEnum(u.Reason, "unconfirmed.reason",
+			"absent_in_full_scan", "probe_unavailable", "provider_deleted_410", "transferred"); err != nil {
+			return err
+		}
+		if strings.TrimSpace(u.Evidence) == "" {
+			return fmt.Errorf("%w: unconfirmed %q has empty evidence", ErrValidation, u.Path)
+		}
+		seenUnconfirmed[u.Path] = true
 	}
 	if m.Limitations == nil {
 		return fmt.Errorf("%w: manifest.limitations must be an array", ErrValidation)

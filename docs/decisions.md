@@ -88,4 +88,4 @@
 
 ## D-15: Offline inventory by ref and repository identity
 
-Explicit status compares local and cached tracking copies that share a branch name and the provider, instance, and repository ID. The inventory reports each tip independently. A branch name or slug can be reused by an unrelated repository, so neither is sufficient for comparison. Recording a shared inventory in an archive tree would couple independent histories.
+Explicit status compares local and cached tracking copies that share a branch name and the provider, instance, and repository ID. The inventory reports each tip independently. A branch name or slug can be reused by an unrelated repository, so neither is sufficient for comparison. Recording a shared inventory in an archive tree would couple independent histories. Status validates the manifest before reporting capture metadata. Full verification checks its references against the stored records.

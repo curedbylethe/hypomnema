@@ -44,7 +44,7 @@ git show forge-history:README.md
 
 Use `git forge sync` to collect recent changes. Run `git forge sync --full` periodically to revisit every pull request's reviews and check previously archived records missing from the current scan.
 
-Use `git forge status --all` to inventory archive refs before moving them. Use `git forge status --ref <full-ref>` to check a single archive. Tracking refs show cached Git state. The inventory includes the last capture window and coverage for each readable tip.
+Use `git forge status --all` to inventory archive refs before moving them. Use `git forge status --ref <full-ref>` to check a single archive. Tracking refs show cached Git state. Status validates manifest metadata. The inventory includes the last capture window and coverage for each readable tip.
 
 Use `git forge inspect list` to find items offline, then `git forge inspect issue <number>` or `git forge inspect pr <number>` to read one. You can also [browse and search with plain Git](docs/user-guide.md#5-offline-inspection-and-independent-discovery).
 

@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -100,6 +104,14 @@ func TestStatusScopesExplicitArchive(t *testing.T) {
 	runGitTest(t, dir, env, "update-ref", "refs/heads/forge-history-other", root.TipOID)
 	assertStatus(independent, "local_behind", root.TipOID, 1)
 
+	const nestedDefault = "refs/remotes/team/backup/forge-history"
+	runGitTest(t, dir, env, "update-ref", nestedDefault, old.TipOID)
+	defaultStatus, err := s.Status(ctx, "")
+	if err != nil || len(defaultStatus.RemoteArchives) != 2 || defaultStatus.RemoteArchives[1].Ref != nestedDefault {
+		t.Fatalf("default status missed nested tracking ref: %+v, %v", defaultStatus, err)
+	}
+	runGitTest(t, dir, env, "update-ref", "-d", nestedDefault)
+
 	before := runGitTest(t, dir, env, "show-ref")
 	if rep := assertStatus(local, "unknown", old.TipOID, 0); len(rep.Warnings) != 2 {
 		t.Fatalf("expected warnings for both invalid peers, got %v", rep.Warnings)
@@ -178,9 +190,11 @@ func TestStatusRejectsIncompleteManifest(t *testing.T) {
 	}
 	tip := runGitTest(t, dir, env, "commit-tree", strings.TrimSpace(string(tree)), "-m", "incomplete manifest")
 	runGitTest(t, dir, env, "update-ref", archive.ArchiveRef, tip)
-	if _, err := s.Status(ctx, archive.ArchiveRef); !errors.Is(err, ErrInvalidArchive) ||
-		!strings.Contains(err.Error(), "manifest.coverage missing required family") {
-		t.Fatalf("incomplete coverage selection: %v", err)
+	for _, ref := range []string{"", archive.ArchiveRef} {
+		if _, err := s.Status(ctx, ref); err == nil ||
+			!strings.Contains(err.Error(), "manifest.coverage missing required family") {
+			t.Fatalf("incomplete coverage selection %q: %v", ref, err)
+		}
 	}
 	inventory, err := s.StatusAll(ctx)
 	if err != nil {
@@ -189,5 +203,67 @@ func TestStatusRejectsIncompleteManifest(t *testing.T) {
 	if len(inventory.Archives) != 1 || inventory.Archives[0].SyncState != "invalid" ||
 		len(inventory.Archives[0].Warnings) == 0 {
 		t.Fatalf("incomplete coverage inventory: %+v", inventory)
+	}
+}
+
+func TestOfflineSelectionRejectsSymbolicCycles(t *testing.T) {
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	s, err := Open(ctx, dir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"refs/tags/cycle", "refs/remotes/unconfigured/forge-history", archive.ArchiveRef} {
+		runGitTest(t, dir, env, "symbolic-ref", ref, ref)
+		if _, _, err := s.SelectArchiveRef(ctx, ref); !errors.Is(err, ErrSymbolicRef) {
+			t.Errorf("select %s: %v", ref, err)
+		}
+	}
+	if _, err := s.Status(ctx, ""); !errors.Is(err, ErrSymbolicRef) {
+		t.Errorf("default status: %v", err)
+	}
+}
+
+func TestStatusInventoryWithCRLF(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Git output shim uses a POSIX shell")
+	}
+	ctx := context.Background()
+	dir, env := initSourceRepo(t)
+	store, err := Open(ctx, dir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := store.Publish(ctx, loadFixture(t, "v1_baseline"), PublishOptions{AcknowledgeDisclosure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, dir, env, "remote", "add", "origin", "https://example.invalid/origin")
+	runGitTest(t, dir, env, "remote", "add", "team/backup", "https://example.invalid/backup")
+	tracking := "refs/remotes/team/backup/forge-history"
+	runGitTest(t, dir, env, "update-ref", tracking, published.TipOID)
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+	script := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+	if [ "$arg" = remote ] || [ "$arg" = '--format=%%(refname)%%09%%(objectname)%%09%%(symref)' ]; then
+		out=$(%q "$@") || exit "$?"
+		printf '%%s\n' "$out" | awk '{ printf "%%s\r\n", $0 }'
+		exit "$?"
+	fi
+done
+exec %q "$@"
+`, gitBin, gitBin)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store.GitBin = wrapper
+	inventory, err := store.StatusAll(ctx)
+	if err != nil || len(inventory.Archives) != 2 || inventory.Archives[1].Ref != tracking ||
+		inventory.Archives[1].SyncState != "in_sync" {
+		t.Fatalf("inventory with CRLF Git output: %+v, %v", inventory, err)
 	}
 }
