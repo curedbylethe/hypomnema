@@ -131,13 +131,16 @@ func (s *Store) InspectPushRiskWarnings(ctx context.Context) []string {
 func refspecTargetsArchive(spec string) bool {
 	s := strings.TrimPrefix(spec, "+")
 	src, dst, hasColon := strings.Cut(s, ":")
-	match := func(ref string) bool {
+	sourceMatches := func(ref string) bool {
+		return ref == "forge-history" || ref == "refs/heads/forge-history" || ref == "heads/forge-history"
+	}
+	destMatches := func(ref string) bool {
 		return ref == "forge-history" || ref == "refs/heads/forge-history"
 	}
 	if hasColon {
-		return match(src) || match(dst)
+		return sourceMatches(src) || destMatches(dst)
 	}
-	return match(s)
+	return sourceMatches(s)
 }
 
 func getRemoteURLs(ctx context.Context, s *Store, remote string, push bool) []string {
