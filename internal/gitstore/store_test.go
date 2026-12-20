@@ -597,6 +597,16 @@ func TestNamedArchivePublicationGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := named.ArchiveRef()
+	archiveOnly := filepath.Join(t.TempDir(), "archive-only")
+	git("clone", "--single-branch", "--branch", "forge-history-mirror", dir, archiveOnly)
+	reader, err := Open(ctx, archiveOnly, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report, err := reader.Verify(ctx, ref); err != nil || !report.IntegrityOK {
+		t.Fatalf("verify named archive checkout: %+v, %v", report, err)
+	}
+
 	update := cloneSnapshotWithLabelName(t, base, "mirror update")
 	assertTips := func(want string) {
 		t.Helper()

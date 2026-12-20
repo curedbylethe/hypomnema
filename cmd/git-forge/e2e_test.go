@@ -711,7 +711,7 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 
 	dir, env := initE2ERepo(t)
-	git := func(repo string, args ...string) string {
+	git := func(t *testing.T, repo string, args ...string) string {
 		t.Helper()
 		out, err := runCmd(t, repo, env, "git", args...)
 		if err != nil {
@@ -719,7 +719,7 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 		}
 		return strings.TrimSpace(out)
 	}
-	forge := func(repo, api, cmd string, args ...string) string {
+	forge := func(t *testing.T, repo, api, cmd string, args ...string) string {
 		t.Helper()
 		var out, stderr bytes.Buffer
 		code := runWithConfig(append([]string{cmd, "--repo-dir", repo}, args...), cliConfig{apiBaseURL: api}, &out, &stderr)
@@ -728,9 +728,9 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 		}
 		return strings.TrimSpace(out.String())
 	}
-	inventory := func(repo string) map[string]gitstore.ArchiveRefStatus {
+	inventory := func(t *testing.T, repo string) map[string]gitstore.ArchiveRefStatus {
 		t.Helper()
-		raw := forge(repo, "", "status", "--all", "--json")
+		raw := forge(t, repo, "", "status", "--all", "--json")
 		var report gitstore.ArchiveInventory
 		if err := json.Unmarshal([]byte(raw), &report); err != nil || report.RemoteFreshness != "unknown" {
 			t.Fatalf("invalid offline inventory: %v\n%s", err, raw)
@@ -768,13 +768,13 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 	oldSource.ownerID = fixture.Manifest.Origin.OwnerID
 	oldSource.serverTime = oldSource.serverTime.Add(10 * time.Minute)
 	oldSource.mu.Unlock()
-	forge(dir, oldSource.srv.URL, "sync")
-	if git(dir, "rev-parse", archive.ArchiveRef+"^") != seed.TipOID {
+	forge(t, dir, oldSource.srv.URL, "sync")
+	if git(t, dir, "rev-parse", archive.ArchiveRef+"^") != seed.TipOID {
 		t.Fatal("original source did not continue the released fixture")
 	}
-	oldTip := git(dir, "rev-parse", archive.ArchiveRef)
-	oldPR := git(dir, "show", archive.ArchiveRef+":pulls/42/record.json")
-	oldManifest := git(dir, "show", archive.ArchiveRef+":manifest.json")
+	oldTip := git(t, dir, "rev-parse", archive.ArchiveRef)
+	oldPR := git(t, dir, "show", archive.ArchiveRef+":pulls/42/record.json")
+	oldManifest := git(t, dir, "show", archive.ArchiveRef+":manifest.json")
 	if !strings.Contains(oldPR, "original discussion") || !strings.Contains(oldManifest, "released v1 history") {
 		t.Fatal("original sync lost additive v1 fields")
 	}
@@ -786,10 +786,10 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 	newSource.mu.Unlock()
 	const namedBranch = "forge-history-replacement"
 	const namedRef = "refs/heads/" + namedBranch
-	git(dir, "remote", "add", "replacement", "https://github.com/acme/replacement.git")
+	git(t, dir, "remote", "add", "replacement", "https://github.com/acme/replacement.git")
 	sourceState := captureE2ESourceState(t, dir, env)
-	forge(dir, newSource.srv.URL, "archive", "--archive-name", "replacement", "--remote", "replacement", "--acknowledge-disclosure")
-	newRoot := git(dir, "rev-parse", namedRef)
+	forge(t, dir, newSource.srv.URL, "archive", "--archive-name", "replacement", "--remote", "replacement", "--acknowledge-disclosure")
+	newRoot := git(t, dir, "rev-parse", namedRef)
 
 	oldSource.srv.Close()
 	const newBody = "Replacement discussion after cutover"
@@ -797,46 +797,46 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 	newSource.serverTime = newSource.serverTime.Add(10 * time.Minute)
 	newSource.pullBody = newBody
 	newSource.mu.Unlock()
-	forge(dir, newSource.srv.URL, "sync", "--full", "--archive-name", "replacement", "--remote", "replacement")
-	if git(dir, "rev-parse", namedRef+"^") != newRoot || !strings.Contains(git(dir, "show", namedRef+":pulls/42/record.json"), newBody) {
+	forge(t, dir, newSource.srv.URL, "sync", "--full", "--archive-name", "replacement", "--remote", "replacement")
+	if git(t, dir, "rev-parse", namedRef+"^") != newRoot || !strings.Contains(git(t, dir, "show", namedRef+":pulls/42/record.json"), newBody) {
 		t.Fatal("replacement sync did not extend its own history with the updated PR")
 	}
-	if git(dir, "rev-parse", archive.ArchiveRef) != oldTip {
+	if git(t, dir, "rev-parse", archive.ArchiveRef) != oldTip {
 		t.Fatal("replacement sync changed the original archive")
 	}
 	newSource.srv.Close()
 	assertE2ESourceState(t, sourceState, captureE2ESourceState(t, dir, env))
 
-	expected := inventory(dir)
+	expected := inventory(t, dir)
 	if len(expected) != 2 || expected[archive.ArchiveRef].OID != oldTip ||
 		expected[archive.ArchiveRef].Origin.RepositoryID != fixture.Manifest.Origin.RepositoryID ||
-		expected[namedRef].OID != git(dir, "rev-parse", namedRef) ||
+		expected[namedRef].OID != git(t, dir, "rev-parse", namedRef) ||
 		expected[namedRef].Origin.RepositoryID != newSource.repoID.String() {
 		t.Fatalf("wrong pre-transfer inventory: %+v", expected)
 	}
 
 	scratch := t.TempDir()
 	destination := filepath.Join(scratch, "destination.git")
-	git(scratch, "init", "--bare", "-b", "main", destination)
-	git(dir, "tag", "-a", "archive-review", "-m", "Unshared archive review", archive.ArchiveRef)
-	git(dir, "config", "push.followTags", "true")
-	git(dir, "push", "--no-follow-tags", destination, "refs/heads/main:refs/heads/main", archive.ArchiveRef+":"+archive.ArchiveRef)
+	git(t, scratch, "init", "--bare", "-b", "main", destination)
+	git(t, dir, "tag", "-a", "archive-review", "-m", "Unshared archive review", archive.ArchiveRef)
+	git(t, dir, "config", "push.followTags", "true")
+	git(t, dir, "push", "--no-follow-tags", destination, "refs/heads/main:refs/heads/main", archive.ArchiveRef+":"+archive.ArchiveRef)
 	incomplete := filepath.Join(scratch, "incomplete")
-	git(scratch, "clone", "--no-local", destination, incomplete)
+	git(t, scratch, "clone", "--no-local", destination, incomplete)
 
-	git(dir, "push", "--no-follow-tags", destination, namedRef+":"+namedRef)
-	if tags := git(destination, "tag", "--list"); tags != "" {
+	git(t, dir, "push", "--no-follow-tags", destination, namedRef+":"+namedRef)
+	if tags := git(t, destination, "tag", "--list"); tags != "" {
 		t.Fatalf("explicit archive transfer published tags: %s", tags)
 	}
 	full := filepath.Join(scratch, "full")
-	git(scratch, "clone", "--no-local", destination, full)
+	git(t, scratch, "clone", "--no-local", destination, full)
 	if err := os.Rename(destination, filepath.Join(scratch, "offline.git")); err != nil {
 		t.Fatal(err)
 	}
 
 	tracking := "refs/remotes/origin/"
-	incompleteRefs := inventory(incomplete)
-	if out := forge(incomplete, "", "verify"); !strings.Contains(out, "Integrity: PASS") {
+	incompleteRefs := inventory(t, incomplete)
+	if out := forge(t, incomplete, "", "verify"); !strings.Contains(out, "Integrity: PASS") {
 		t.Fatalf("expected the default archive alone to verify: %s", out)
 	}
 	if len(incompleteRefs) != 1 || incompleteRefs[tracking+"forge-history"].OID != expected[archive.ArchiveRef].OID ||
@@ -845,11 +845,11 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 	}
 
 	bundle := filepath.Join(scratch, "archives.bundle")
-	git(dir, "bundle", "create", bundle, archive.ArchiveRef, namedRef)
+	git(t, dir, "bundle", "create", bundle, archive.ArchiveRef, namedRef)
 	restored := filepath.Join(scratch, "restored")
-	git(scratch, "init", "-b", "main", restored)
-	git(restored, "bundle", "verify", bundle)
-	git(restored, "fetch", bundle, archive.ArchiveRef+":"+archive.ArchiveRef, namedRef+":"+namedRef)
+	git(t, scratch, "init", "-b", "main", restored)
+	git(t, restored, "bundle", "verify", bundle)
+	git(t, restored, "fetch", bundle, archive.ArchiveRef+":"+archive.ArchiveRef, namedRef+":"+namedRef)
 
 	for _, recovery := range []struct {
 		name, repo, prefix string
@@ -858,7 +858,7 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 		{"bundle", restored, "refs/heads/"},
 	} {
 		t.Run(recovery.name, func(t *testing.T) {
-			actual := inventory(recovery.repo)
+			actual := inventory(t, recovery.repo)
 			if len(actual) != len(expected) {
 				t.Fatalf("got %d archive refs, want %d", len(actual), len(expected))
 			}
@@ -868,19 +868,19 @@ func TestE2EOfflineMigrationRecovery(t *testing.T) {
 				if got.OID != want.OID || got.Origin.RepositoryID != want.Origin.RepositoryID {
 					t.Fatalf("%s: got %+v, want tip %s and repo ID %s", ref, got, want.OID, want.Origin.RepositoryID)
 				}
-				if out := forge(recovery.repo, "", "verify", "--ref", ref); !strings.Contains(out, "Integrity: PASS") {
+				if out := forge(t, recovery.repo, "", "verify", "--ref", ref); !strings.Contains(out, "Integrity: PASS") {
 					t.Fatalf("%s: %s", ref, out)
 				}
 				body := newBody
 				if localRef == archive.ArchiveRef {
 					body = "Closes #17."
-					if git(recovery.repo, "show", ref+":manifest.json") != oldManifest ||
-						git(recovery.repo, "show", ref+":pulls/42/record.json") != oldPR {
+					if git(t, recovery.repo, "show", ref+":manifest.json") != oldManifest ||
+						git(t, recovery.repo, "show", ref+":pulls/42/record.json") != oldPR {
 						t.Fatalf("%s changed the original manifest or record", ref)
 					}
 				}
-				cli := forge(recovery.repo, "", "inspect", "--ref", ref, "pr", "42")
-				plain := git(recovery.repo, "show", ref+":pulls/42/README.md")
+				cli := forge(t, recovery.repo, "", "inspect", "--ref", ref, "pr", "42")
+				plain := git(t, recovery.repo, "show", ref+":pulls/42/README.md")
 				if cli != plain || !strings.Contains(cli, body) {
 					t.Fatalf("%s: unexpected offline PR transcript\n%s", ref, cli)
 				}

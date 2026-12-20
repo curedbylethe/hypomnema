@@ -542,3 +542,31 @@ func cloneBytesMap(in map[string][]byte) map[string][]byte {
 	}
 	return out
 }
+
+func TestValidateManifestUnconfirmed(t *testing.T) {
+	snapshot, err := LoadFixtureDir("testdata/v1_incremental")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := snapshot.Manifest.Unconfirmed[0]
+	badSince, badLastSeen, badReason, badEvidence := valid, valid, valid, valid
+	badSince.Since = "yesterday"
+	badLastSeen.LastSeen = "today"
+	badReason.Reason = "unknown"
+	badEvidence.Evidence = " "
+	for name, entries := range map[string][]UnconfirmedRecord{
+		"since":     {badSince},
+		"last_seen": {badLastSeen},
+		"reason":    {badReason},
+		"evidence":  {badEvidence},
+		"duplicate": {valid, valid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifest := snapshot.Manifest
+			manifest.Unconfirmed = entries
+			if err := ValidateManifest(&manifest); err == nil {
+				t.Fatal("invalid unconfirmed entry accepted")
+			}
+		})
+	}
+}

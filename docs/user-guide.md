@@ -1,6 +1,6 @@
 # Hypomnema User Guide
 
-This guide covers installing, authenticating, operating, inspecting, publishing, and troubleshooting Hypomnema (`git-forge`) v0.1.0.
+This guide covers installing, authenticating, operating, inspecting, publishing, and troubleshooting Hypomnema (`git-forge`).
 
 Hypomnema preserves GitHub.com issue and pull request discussions, submitted reviews, inline review comments, labels, and milestones on an independent orphan branch (default `refs/heads/forge-history`) inside the source Git repository. Canonical records are stored as deterministic JSON; generated Markdown files provide complete, safely rendered offline conversation transcripts.
 
@@ -326,7 +326,7 @@ Before publishing `forge-history`, review:
 When authorized, push with an explicit refspec (never `--force` or `--mirror` as routine practice):
 
 ```sh
-git push origin refs/heads/forge-history:refs/heads/forge-history
+git push --no-follow-tags origin refs/heads/forge-history:refs/heads/forge-history
 ```
 
 ### Clone portability and continuation

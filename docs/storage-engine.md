@@ -17,7 +17,7 @@ This document describes how Hypomnema stores, updates, verifies, and inspects ar
 - Fails closed before repository discovery if any of these inherited variables is set: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`, `GIT_QUARANTINE_PATH`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE`, `GIT_REPLACE_REF_BASE`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_TEMPLATE_DIR`.
 - `GIT_EXEC_PATH` is allowed only when it matches the clean installed `git --exec-path` (supports `git forge` subcommand dispatch while rejecting redirects).
 - Child processes receive an allowlisted environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TZ`, `SYSTEMROOT`, plus Windows essentials `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `TEMP`, `TMP`, `COMSPEC`, `WINDIR`). Env key checks are case-insensitive on Windows. All `GIT_*` overrides and tokens such as `GITHUB_TOKEN` are stripped.
-- All archive operations pass `--no-replace-objects --no-lazy-fetch --git-dir=<CommonDir>`. Output lines trim `\r\n`, and `hash-object --stdin-paths` paths are normalized with forward slashes for cross-platform compatibility.
+- Archive plumbing passes `--no-replace-objects --git-dir=<CommonDir>`. Git 2.45 and later also receive `--no-lazy-fetch`. On older Git, an empty child `GIT_ALLOW_PROTOCOL` blocks all Git transports, including fetches triggered by missing objects and Git transports invoked by hooks. Output lines trim `\r\n`, and `hash-object --stdin-paths` paths are normalized with forward slashes for cross-platform compatibility.
 - Archive commits and reflog entries use explicit archive identity (`Hypomnema Archive <hypomnema-archive@localhost>`) and respect repository signing policy (never passing `--no-gpg-sign`).
 
 ## Branch ownership and origin guards
@@ -57,13 +57,15 @@ Before writing, `Publish` verifies:
 
 ## Offline archive status
 
-`git forge status --ref <full-ref>` reads the selected tip. For branch and tracking refs, it compares copies with the same branch name and the same provider, instance, and repository ID. A malformed peer makes the comparison unknown. A readable ref with a different identity is reported as a warning and excluded from the comparison. Run `git forge status` without a ref to see push risks for the default archive branch.
+`git forge status --ref <full-ref>` reads the selected tip. For branch and tracking refs, it compares copies with the same branch name and the same provider, instance, and repository ID. A malformed peer makes the comparison unknown. A readable ref with a different identity is reported as a warning and excluded from the comparison. Run `git forge status` without a ref to see push risks for the default archive branch and its cached tracking copies. Bare status also validates manifest metadata.
 
-`git forge status --all` lists `forge-history` and `forge-history-<name>` under `refs/heads/` and `refs/remotes/<remote>/`. Each row shows the full ref and OID, local and cached tracking state, and the identity, visibility, run window, and coverage at that tip. Unreadable or symbolic candidates appear with warnings. Git can omit dangling symbolic refs from enumeration. Inventory probes the default branch and peers of discovered histories at configured remotes. Use `--ref` to check a specific ref that is absent from the inventory. Use `--all --json` for the inventory object. Single-archive JSON retains its existing fields.
+`git forge status --all` lists `forge-history` and `forge-history-<name>` under `refs/heads/` and `refs/remotes/<remote>/`. Each row shows the full ref and OID, local and cached tracking state, and the identity, visibility, run window, and coverage at that tip. Unreadable or symbolic candidates appear with warnings. Git can omit dangling symbolic refs from enumeration. Inventory probes the default branch and peers of discovered histories at configured remotes. Use `--ref` to check a specific ref that is absent from the inventory. Exact ref checks reject cyclic symbolic refs. On Git 2.36–2.38, a failed recursive lookup can use the validated loose ref to identify a cycle. Use `--all --json` for the inventory object. Single-archive JSON retains its existing fields.
 
 Both commands read local Git data. Tracking tips may be stale. The last capture window measures archive freshness at the selected tip. Live remote freshness is unknown. Use `git forge verify --ref <full-ref>` for archive integrity checks.
 
 ## Offline verification
+
+Use `git forge verify --ref <full-ref>` from an archive-only checkout of a named branch. Verification still checks the full selected archive tree.
 
 `Verify` separates **Integrity** from **Coverage / Completeness**:
 
@@ -88,7 +90,7 @@ To share the archive deliberately after reviewing the destination owner, visibil
 
 ```sh
 git remote get-url --push --all origin
-git push origin refs/heads/forge-history:refs/heads/forge-history
+git push --no-follow-tags origin refs/heads/forge-history:refs/heads/forge-history
 ```
 
 A normal full clone receives the published default and named archive branches as tracking refs. Offline `status`, `verify`, and `inspect` read those refs without contacting the remote. Restricted fetches can omit archives. For an explicit transfer and a self-contained bundle restore, see [migration and offline recovery](user-guide.md#migration-and-offline-recovery).

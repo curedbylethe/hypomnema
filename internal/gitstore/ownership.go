@@ -82,7 +82,7 @@ func (s *Store) ListWorktrees(ctx context.Context) ([]WorktreeInfo, error) {
 // collision, and is not checked out or targeted by an unborn HEAD in the main repo or any worktree.
 func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 	ref := s.ArchiveRef()
-	isSym, target, err := s.symbolicRef(ctx, ref, "--no-recurse")
+	isSym, target, err := s.directSymbolicRef(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -132,8 +132,7 @@ func (s *Store) CheckBranchOwnership(ctx context.Context) error {
 			continue
 		}
 		// Double-check unborn HEAD inside linked worktree when porcelain omits branch.
-		out, wtErr := runCmd(ctx, s.GitBin, s.BaseEnv, "", nil,
-			"--no-replace-objects", "--no-lazy-fetch", "-C", wt.Path, "symbolic-ref", "-q", "HEAD")
+		out, wtErr := s.runInRepo(ctx, "-C", wt.Path, "symbolic-ref", "-q", "HEAD")
 		if wtErr == nil {
 			if strings.TrimSpace(string(out)) == ref {
 				return fmt.Errorf("%w: worktree %s HEAD targets %s", ErrBranchCheckedOut, wt.Path, ref)
@@ -271,7 +270,7 @@ func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCand
 	}
 	tips := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
-		ref, oid, ok := strings.Cut(line, "\t")
+		ref, oid, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t")
 		if ok && archiveStatusBranch(ref, remotes) == s.archiveBranch {
 			tips[ref] = oid
 		}
@@ -291,7 +290,7 @@ func (s *Store) DiscoverRemoteArchives(ctx context.Context) ([]RemoteArchiveCand
 
 	var candidates []RemoteArchiveCandidate
 	for _, ref := range refs {
-		if symbolic, _, err := s.symbolicRef(ctx, ref, "--no-recurse"); err != nil {
+		if symbolic, _, err := s.directSymbolicRef(ctx, ref); err != nil {
 			return nil, err
 		} else if symbolic {
 			return nil, fmt.Errorf("%w: remote-tracking ref %s is symbolic", ErrSymbolicRef, ref)
