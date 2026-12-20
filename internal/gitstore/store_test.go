@@ -527,4 +527,11 @@ func TestListItemsNumericOrderAndStatusRemotesDiverged(t *testing.T) {
 	if srep.SyncState != "remotes_diverged" || len(srep.RemoteArchives) != 2 {
 		t.Fatalf("expected remotes_diverged with 2 candidates, got %+v", srep)
 	}
+	vrepDiv, err := stDiv.Verify(ctx, "")
+	if err != nil {
+		t.Fatalf("Verify on diverged remotes returned error: %v", err)
+	}
+	if vrepDiv.SyncState != "remotes_diverged" || len(vrepDiv.IntegrityErrors) != 0 {
+		t.Fatalf("expected remotes_diverged without integrity errors, got %+v", vrepDiv)
+	}
 }

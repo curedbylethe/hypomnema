@@ -36,6 +36,7 @@ type StatusReport struct {
 // VerifyReport separates cryptographic/structural integrity from coverage/completeness limits.
 type VerifyReport struct {
 	Ref               string   `json:"ref"`
+	SyncState         string   `json:"sync_state,omitempty"`
 	TipOID            string   `json:"tip_oid,omitempty"`
 	RootOID           string   `json:"root_oid,omitempty"`
 	CommitCount       int      `json:"commit_count"`
@@ -229,6 +230,10 @@ func (s *Store) Verify(ctx context.Context, refOverride string) (*VerifyReport, 
 
 	ref, oid, err := s.SelectArchiveRef(ctx, refOverride)
 	if err != nil {
+		if refOverride == "" && errors.Is(err, ErrDivergedHistory) {
+			rep.SyncState = "remotes_diverged"
+			return rep, nil
+		}
 		rep.IntegrityErrors = append(rep.IntegrityErrors, err.Error())
 		return rep, err
 	}
