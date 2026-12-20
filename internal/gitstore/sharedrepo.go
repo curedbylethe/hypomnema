@@ -97,7 +97,7 @@ func (s *Store) AssessSharedRepository(ctx context.Context, selectedRef string) 
 			rep.Uncertainty = append(rep.Uncertainty, fmt.Sprintf("worktree %s is inaccessible: %v; cannot inspect .jj marker", root, statErr))
 			continue
 		}
-		marker, uncertainty := s.inspectJujutsuMarker(root)
+		marker, uncertainty := s.inspectJujutsuMarker(ctx, root)
 		if uncertainty != "" {
 			rep.Uncertainty = append(rep.Uncertainty, uncertainty)
 		}
@@ -181,7 +181,7 @@ func (s *Store) cachedArchivePeers(ctx context.Context, selectedRef string) ([]S
 	return peers, nil
 }
 
-func (s *Store) inspectJujutsuMarker(root string) (*SharedRepositoryMarker, string) {
+func (s *Store) inspectJujutsuMarker(ctx context.Context, root string) (*SharedRepositoryMarker, string) {
 	jjPath := filepath.Join(root, ".jj")
 	info, err := os.Lstat(jjPath)
 	if err != nil {
@@ -223,7 +223,7 @@ func (s *Store) inspectJujutsuMarker(root string) (*SharedRepositoryMarker, stri
 	if !ok {
 		return &SharedRepositoryMarker{Worktree: root, Path: targetPath, Kind: "ambiguous", Detail: "git_target points to missing or unresolvable path " + target}, ""
 	}
-	common, owned := gitCommonDir(resolved)
+	common, owned := s.gitCommonDir(ctx, resolved)
 	if !owned {
 		return &SharedRepositoryMarker{Worktree: root, Path: targetPath, Kind: "ambiguous", Detail: "git_target points to " + resolved + " whose owning common directory cannot be resolved"}, ""
 	}
@@ -296,33 +296,23 @@ func resolveGitDirTarget(target string) (string, bool) {
 	return "", false
 }
 
-// gitCommonDir resolves a Git directory to its common directory. A linked-worktree
-// administrative directory carries a commondir file; a standalone Git directory is its own
-// common directory. ok=false means ownership cannot be established.
-func gitCommonDir(dir string) (string, bool) {
-	raw, err := readBoundedFile(filepath.Join(dir, "commondir"), maxMarkerFileBytes)
-	if err != nil {
-		if os.IsNotExist(err) && filepath.Base(filepath.Dir(dir)) != "worktrees" {
-			return dir, true
-		}
-		return "", false
-	}
-	target := strings.TrimSpace(string(raw))
-	if target == "" {
-		return "", false
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(dir, target)
-	}
-	info, err := os.Stat(target)
-	if err != nil || !info.IsDir() {
-		return "", false
-	}
-	resolved, err := filepath.EvalSymlinks(target)
+// gitCommonDir asks Git to recognize dir as a repository and resolve its common directory.
+// Any unverifiable target is treated as unknown ownership.
+func (s *Store) gitCommonDir(ctx context.Context, dir string) (string, bool) {
+	out, err := s.runWithWorktree(ctx, dir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	if err != nil {
 		return "", false
 	}
-	return filepath.Clean(resolved), true
+	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
+	if len(lines) != 2 {
+		return "", false
+	}
+	gitDir := strings.TrimSpace(strings.TrimSuffix(lines[0], "\r"))
+	commonDir := strings.TrimSpace(strings.TrimSuffix(lines[1], "\r"))
+	if gitDir == "" || commonDir == "" {
+		return "", false
+	}
+	return filepath.Clean(commonDir), true
 }
 
 func samePath(a, b string) bool {
