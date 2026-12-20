@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -47,6 +48,8 @@ var docFiles = []string{
 }
 
 var epoch = time.Unix(0, 0).UTC()
+var zipEpoch = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
+var releaseVersionRe = regexp.MustCompile(`^v[0-9][0-9A-Za-z._+-]*$`)
 
 func main() {
 	version := flag.String("version", "", "Release version (e.g. v0.1.0)")
@@ -58,7 +61,10 @@ func main() {
 	if strings.TrimSpace(*version) == "" {
 		fatalf("--version is required")
 	}
-	for name, val := range map[string]string{"--version": *version, "--commit": *commit, "--date": *buildDate} {
+	if !releaseVersionRe.MatchString(*version) {
+		fatalf("--version must match v<digit> followed by [0-9A-Za-z._+-]")
+	}
+	for name, val := range map[string]string{"--commit": *commit, "--date": *buildDate} {
 		if strings.ContainsAny(val, " \t\r\n") {
 			fatalf("%s must not contain whitespace", name)
 		}
@@ -220,7 +226,7 @@ func makeZip(entries []archiveEntry) ([]byte, error) {
 		hdr := &zip.FileHeader{
 			Name:     e.name,
 			Method:   zip.Deflate,
-			Modified: epoch,
+			Modified: zipEpoch,
 		}
 		hdr.SetMode(os.FileMode(e.mode))
 		w, err := zw.CreateHeader(hdr)
