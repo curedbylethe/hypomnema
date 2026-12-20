@@ -337,9 +337,6 @@ func samePath(a, b string) bool {
 func sharedRepositoryState(rep *SharedRepositoryReport) (string, error) {
 	clone := *rep
 	clone.State = ""
-	// Archive tip movement is guarded separately by ExpectedParentOID and ref transactions.
-	clone.TipOID = ""
-	clone.TipPresent = false
 	raw, err := json.Marshal(clone)
 	if err != nil {
 		return "", err

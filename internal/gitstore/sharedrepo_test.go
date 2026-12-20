@@ -368,3 +368,54 @@ func TestSharedRepositoryPeersFollowSelectedRef(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedRepositoryStatePinsLocalRefPresenceAndOID(t *testing.T) {
+	ctx := context.Background()
+	repoDir, env := initSourceRepo(t)
+	st, err := Open(ctx, repoDir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRes, err := st.Publish(ctx, loadFixture(t, "v1_baseline"), PublishOptions{AcknowledgeDisclosure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, env, "update-ref", "refs/remotes/origin/forge-history", baseRes.TipOID)
+	report, err := st.AssessSharedRepository(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.TipPresent || report.TipOID != baseRes.TipOID {
+		t.Fatalf("unexpected baseline report: %+v", report)
+	}
+
+	// A cached peer still points at A after the local ref disappears.
+	runGitTest(t, repoDir, env, "update-ref", "-d", st.ArchiveRef())
+	after, err := st.AssessSharedRepository(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State == report.State || after.TipPresent {
+		t.Fatalf("state must pin local ref presence: before=%+v after=%+v", report, after)
+	}
+	if _, err := st.Publish(ctx, loadFixture(t, "v1_incremental"), PublishOptions{
+		ExpectedSharedRepositoryState: report.State,
+	}); !errors.Is(err, ErrSharedRepositoryChanged) {
+		t.Fatalf("expected ErrSharedRepositoryChanged after local ref deletion, got %v", err)
+	}
+	if _, exists, err := st.ResolveRefStrict(ctx, st.ArchiveRef()); err != nil || exists {
+		t.Fatalf("rejected publication recreated local ref: exists=%v err=%v", exists, err)
+	}
+
+	// Recreate the local ref at a different OID; the fingerprint must change too.
+	runGitTest(t, repoDir, env, "update-ref", st.ArchiveRef(), baseRes.TipOID)
+	otherOID := strings.TrimSpace(runGitTest(t, repoDir, env, "rev-parse", "HEAD"))
+	runGitTest(t, repoDir, env, "update-ref", st.ArchiveRef(), otherOID)
+	moved, err := st.AssessSharedRepository(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.State == report.State {
+		t.Fatalf("state must pin local ref OID: before=%+v after=%+v", report, moved)
+	}
+}
