@@ -68,7 +68,7 @@ Before writing, `Publish` verifies:
 - `push.default=matching`
 - `remote.<name>.mirror=true`
 - wildcard or broad positive `remote.<name>.push` refspecs (negative exclusions such as `^refs/heads/forge-history` are ignored)
-- explicit positive `remote.<name>.push` refspecs targeting `forge-history` or `refs/heads/forge-history` (`explicit_archive_push_refspec`)
+- explicit positive `remote.<name>.push` refspecs targeting `forge-history`, `refs/heads/forge-history`, or source shorthand `heads/forge-history` (`explicit_archive_push_refspec`)
 - `branch.forge-history.remote` or `branch.forge-history.pushRemote` tracking config (`archive_tracking_configured`)
 - multiple push URLs or push URLs rewritten via `pushurl`, `insteadOf`, or `pushInsteadOf` (credentials redacted)
 - existing `refs/remotes/<name>/forge-history` refs

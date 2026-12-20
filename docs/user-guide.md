@@ -255,7 +255,7 @@ Pass `--json` to either command for structured automation output.
 - `push_default_matching` (`push.default=matching`)
 - `mirror_remote` (`remote.<name>.mirror=true`)
 - `wildcard_push_refspec` (positive broad/wildcard push refspecs; negative exclusions like `^refs/heads/forge-history` are not flagged)
-- `explicit_archive_push_refspec` (non-negative push refspecs explicitly targeting `forge-history`)
+- `explicit_archive_push_refspec` (non-negative push refspecs explicitly targeting `forge-history`, including `heads/forge-history` source shorthand)
 - `multiple_push_urls` and `rewritten_push_url` (`pushurl`, `insteadOf`, `pushInsteadOf`, credentials redacted)
 - `archive_tracking_configured` (`branch.forge-history.remote` or `pushRemote`)
 - `existing_remote_archive` (`refs/remotes/<name>/forge-history` present)

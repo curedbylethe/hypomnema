@@ -347,8 +347,15 @@ func TestPushRiskHardeningAndFlagLikeRemote(t *testing.T) {
 	}
 	runGitTest(t, dir, env, "remote", "add", "origin", "https://github.com/acme/widget.git")
 	// Flag-like remote name must not be interpreted as a flag by getRemoteURLs.
-	if urls := getRemoteURLs(ctx, st, "--push", false); len(urls) != 0 {
-		t.Fatalf("expected nil/empty for flag-like remote --push, got %v", urls)
+	fetchURL := "https://github.com/acme/flag-fetch.git"
+	pushURL := "https://github.com/acme/flag-push.git"
+	runGitTest(t, dir, env, "config", "remote.--push.url", fetchURL)
+	runGitTest(t, dir, env, "config", "remote.--push.pushurl", pushURL)
+	if urls := getRemoteURLs(ctx, st, "--push", false); len(urls) != 1 || urls[0] != fetchURL {
+		t.Fatalf("expected fetch URL for flag-like remote --push, got %v", urls)
+	}
+	if urls := getRemoteURLs(ctx, st, "--push", true); len(urls) != 1 || urls[0] != pushURL {
+		t.Fatalf("expected push URL for flag-like remote --push, got %v", urls)
 	}
 
 	// Negative refspec and unrelated branch name must not trigger wildcard or explicit archive warnings.
@@ -390,6 +397,32 @@ func TestPushRiskHardeningAndFlagLikeRemote(t *testing.T) {
 	}
 	if !foundNoRem {
 		t.Fatal("expected archive_tracking_configured warning even without named remotes")
+	}
+}
+
+func TestRefspecTargetsArchiveAcceptedForms(t *testing.T) {
+	cases := []struct {
+		spec string
+		want bool
+	}{
+		{"forge-history", true},
+		{"refs/heads/forge-history", true},
+		{"heads/forge-history", true},
+		{"+forge-history", true},
+		{"+heads/forge-history", true},
+		{"heads/forge-history:refs/heads/forge-history", true},
+		{"+heads/forge-history:refs/heads/forge-history", true},
+		{"refs/heads/main:refs/heads/forge-history", true},
+		{"refs/heads/main:forge-history", true},
+		{"refs/heads/forge-history-dev:refs/heads/forge-history-dev", false},
+		{"refs/heads/main:heads/forge-history", false},
+		{"^refs/heads/forge-history", false},
+		{"main", false},
+	}
+	for _, tc := range cases {
+		if got := refspecTargetsArchive(tc.spec); got != tc.want {
+			t.Errorf("refspecTargetsArchive(%q) = %t, want %t", tc.spec, got, tc.want)
+		}
 	}
 }
 
