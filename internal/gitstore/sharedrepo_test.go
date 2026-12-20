@@ -464,3 +464,57 @@ func TestSharedRepositoryMarkerDetectsCaseAliasedGitDirectory(t *testing.T) {
 		t.Fatalf("case-aliased Git directory must be shared: %+v", report)
 	}
 }
+
+func TestSharedRepositoryPublishRejectsSymbolicTrackingRefDuringWrite(t *testing.T) {
+	ctx := context.Background()
+	repoDir, env := initSourceRepo(t)
+	st, err := Open(ctx, repoDir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := st.Publish(ctx, loadFixture(t, "v1_baseline"), PublishOptions{AcknowledgeDisclosure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, env, "remote", "add", "origin", "https://example.com/repo.git")
+	const trackingRef = "refs/remotes/origin/forge-history"
+	const backupRef = "refs/remotes/origin/backup"
+	runGitTest(t, repoDir, env, "update-ref", trackingRef, base.TipOID)
+	runGitTest(t, repoDir, env, "update-ref", backupRef, base.TipOID)
+	report, err := st.AssessSharedRepository(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.CachedPeers) != 1 || report.CachedPeers[0].OID != base.TipOID {
+		t.Fatalf("unexpected baseline peers: %+v", report.CachedPeers)
+	}
+	_, err = st.Publish(ctx, loadFixture(t, "v1_incremental"), PublishOptions{
+		ExpectedSharedRepositoryState: report.State,
+		AfterPrepareHook: func(context.Context, *exec.Cmd, io.WriteCloser) error {
+			runGitTest(t, repoDir, env, "update-ref", "-d", trackingRef)
+			runGitTest(t, repoDir, env, "symbolic-ref", trackingRef, backupRef)
+			return nil
+		},
+	})
+	if !errors.Is(err, ErrSymbolicRef) {
+		t.Fatalf("expected ErrSymbolicRef for symbolic tracking ref at final check, got %v", err)
+	}
+	got, exists, err := st.ResolveRefStrict(ctx, st.ArchiveRef())
+	if err != nil || !exists || got != base.TipOID {
+		t.Fatalf("symbolic tracking ref changed local archive: got=%q exists=%v err=%v", got, exists, err)
+	}
+}
+
+func TestSharedRepositoryRejectsDanglingSymbolicTrackingRef(t *testing.T) {
+	ctx := context.Background()
+	repoDir, env := initSourceRepo(t)
+	runGitTest(t, repoDir, env, "remote", "add", "origin", "https://example.com/repo.git")
+	runGitTest(t, repoDir, env, "symbolic-ref", "refs/remotes/origin/forge-history", "refs/remotes/origin/missing")
+	st, err := Open(ctx, repoDir, OpenOptions{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AssessSharedRepository(ctx, ""); !errors.Is(err, ErrSymbolicRef) {
+		t.Fatalf("expected ErrSymbolicRef for dangling symbolic tracking ref, got %v", err)
+	}
+}

@@ -150,34 +150,17 @@ func (s *Store) cachedArchivePeers(ctx context.Context, selectedRef string) ([]S
 	if branch == "" {
 		branch = s.archiveBranch
 	}
-	out, err := s.run(ctx, nil, nil, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/remotes")
+	tips, err := s.trackingRefTips(ctx, remotes, branch)
 	if err != nil {
 		return nil, err
 	}
-	peersByRef := map[string]string{}
-	for _, line := range strings.Split(string(out), "\n") {
-		ref, oid, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t")
-		if !ok || ref == "" {
+	peers := make([]SharedRepositoryPeer, 0, len(tips))
+	for _, tip := range tips {
+		if tip.oid == "" {
 			continue
 		}
-		if archiveStatusBranch(ref, remotes) == branch {
-			peersByRef[ref] = oid
-		}
+		peers = append(peers, SharedRepositoryPeer{Ref: tip.ref, OID: tip.oid})
 	}
-	// Cached tracking refs can also include configured remotes whose refs were not enumerated.
-	for _, remote := range remotes {
-		ref := trackingStatusPrefix + remote + "/" + branch
-		if _, ok := peersByRef[ref]; !ok {
-			if oid, exists, resolveErr := s.ResolveRefStrict(ctx, ref); resolveErr == nil && exists {
-				peersByRef[ref] = oid
-			}
-		}
-	}
-	peers := make([]SharedRepositoryPeer, 0, len(peersByRef))
-	for ref, oid := range peersByRef {
-		peers = append(peers, SharedRepositoryPeer{Ref: ref, OID: oid})
-	}
-	sort.Slice(peers, func(i, j int) bool { return peers[i].Ref < peers[j].Ref })
 	return peers, nil
 }
 

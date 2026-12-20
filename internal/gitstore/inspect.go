@@ -144,10 +144,12 @@ func (s *Store) Status(ctx context.Context, refOverride string) (*StatusReport, 
 			return rep, err
 		}
 		shared, err := s.AssessSharedRepository(ctx, rep.TargetRef)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrSymbolicRef) {
 			return rep, err
 		}
-		rep.SharedRepository = shared
+		if shared != nil {
+			rep.SharedRepository = shared
+		}
 		return rep, nil
 	}
 	rep.PushRisks = s.InspectPushRisks(ctx)
