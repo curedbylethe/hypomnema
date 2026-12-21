@@ -1,0 +1,68 @@
+name: Release Prep
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump_or_version:
+        description: "Explicit bump (patch, minor, major) or exact semver version"
+        required: true
+        type: string
+        default: patch
+      dry_run:
+        description: "Preview without pushing or opening a PR"
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-prep-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: curedbylethe/release-infra/.github/workflows/reusable-prepare-release.yml@4cfa75c00fac9b700fabbb2a6354094e939a18bf
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      bump_or_version: ${{ inputs.bump_or_version }}
+      mode: pr
+      release_infra_ref: 4cfa75c00fac9b700fabbb2a6354094e939a18bf
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  resolve-release-pr:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release/v')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: echo "tag=${HEAD_REF#release/}" >> "$GITHUB_OUTPUT"
+
+  tag:
+    needs: resolve-release-pr
+    uses: curedbylethe/release-infra/.github/workflows/reusable-tag-release.yml@4cfa75c00fac9b700fabbb2a6354094e939a18bf
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.resolve-release-pr.outputs.tag }}
+      release_commit: ${{ github.event.pull_request.merge_commit_sha }}
+      require_release_token: true
+      release_infra_ref: 4cfa75c00fac9b700fabbb2a6354094e939a18bf
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
