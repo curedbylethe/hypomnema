@@ -1,12 +1,6 @@
 name: Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version label (e.g. v0.1.0)"
-        required: true
-        type: string
   push:
     tags:
       - "v*"
@@ -14,84 +8,50 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          check-latest: false
-      - name: Determine and validate release version
-        id: ver
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            ver="$INPUT_VERSION"
-          else
-            ver="$REF_NAME"
-          fi
-          LC_ALL=C
-          case "$ver" in
-            v[0-9]*) ;;
-            *)
-              echo "invalid release version: must start with v<digit>" >&2
-              exit 1
-              ;;
-          esac
-          case "$ver" in
-            *[!0-9A-Za-z._+-]*)
-              echo "invalid release version characters" >&2
-              exit 1
-              ;;
-          esac
-          printf 'version=%s\n' "$ver" >> "$GITHUB_OUTPUT"
-      - name: Verify zero third-party Go dependencies
-        run: |
-          mods=$(go list -m all)
-          echo "$mods"
-          test "$(echo "$mods" | wc -l | tr -d ' ')" -eq 1
-      - name: Run race test suite and vet
-        run: go test -race -count=1 ./... && go vet ./...
-      - name: Build and verify reproducible release archives
-        env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          commit=$(git rev-parse HEAD)
-          go run scripts/build-release.go --version "$RELEASE_VERSION" --commit "$commit" --out dist
-          go run scripts/build-release.go --version "$RELEASE_VERSION" --commit "$commit" --out /tmp/dist-verify
-          diff -u dist/SHA256SUMS /tmp/dist-verify/SHA256SUMS
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: hypomnema-${{ steps.ver.outputs.version }}
-          path: dist/*
+    uses: curedbylethe/release-infra/.github/workflows/reusable-build-go.yml@4cfa75c00fac9b700fabbb2a6354094e939a18bf
+    with:
+      ref: ${{ github.ref_name }}
+      test_command: |
+        mods=$(go list -m all)
+        test "$mods" = "github.com/curedbylethe/hypomnema"
+        go test -race -count=1 ./...
+        go vet ./...
+      build_command: |
+        set -eu
+        commit=$(git rev-parse HEAD)
+        go run scripts/build-release.go --version "$RELEASE_TAG" --commit "$commit" --out dist
+        go run scripts/build-release.go --version "$RELEASE_TAG" --commit "$commit" --out "$RUNNER_TEMP/dist-verify"
+        diff -u dist/SHA256SUMS "$RUNNER_TEMP/dist-verify/SHA256SUMS"
+        rm -f dist/SHA256SUMS
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
-    runs-on: ubuntu-latest
+    uses: curedbylethe/release-infra/.github/workflows/reusable-publish-goreleaser.yml@4cfa75c00fac9b700fabbb2a6354094e939a18bf
     permissions:
       contents: write
-    steps:
-      - name: Download release artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: hypomnema-${{ needs.build.outputs.version }}
-          path: dist
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          gh release create "$TAG_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "$TAG_NAME" \
-            --generate-notes \
-            --verify-tag
+      id-token: write
+      attestations: write
+    with:
+      tag: ${{ github.ref_name }}
+      release_infra_ref: 4cfa75c00fac9b700fabbb2a6354094e939a18bf
+      goreleaser_config: .goreleaser.yaml
+      artifact_pattern: release-assets-go
+
+  homebrew:
+    needs: publish
+    uses: curedbylethe/release-infra/.github/workflows/reusable-distribute-homebrew.yml@4cfa75c00fac9b700fabbb2a6354094e939a18bf
+    with:
+      tag: ${{ needs.publish.outputs.tag }}
+      tap_repository: curedbylethe/homebrew-tap
+      kind: tarball-formula
+      package_name: hypomnema
+      file_path: Formula/hypomnema.rb
+      release_infra_ref: 4cfa75c00fac9b700fabbb2a6354094e939a18bf
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.TAP_TOKEN }}

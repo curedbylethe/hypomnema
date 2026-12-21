@@ -64,7 +64,7 @@ Hypomnema supports GitHub.com and archives the discussion and review data visibl
 
 - [User guide](docs/user-guide.md) for authentication, sync, inspection, and troubleshooting.
 - [Archive format](docs/archive-contract.md), [Git storage](docs/storage-engine.md), and [design decisions](docs/decisions.md) for contributors and tool authors.
-- [Changelog](CHANGELOG.md) and [release guide](docs/releasing.md).
+- [Changelog](CHANGELOG.md) and [release guide](docs/releasing.md#prepare-a-release) for maintainers.
 
 ## License
 
