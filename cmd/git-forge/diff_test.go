@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,6 +100,17 @@ func TestDiffCLI(t *testing.T) {
 	if oid, ok, err := st.ResolveRefStrict(t.Context(), st.ArchiveRef()); err != nil || !ok || oid != tip {
 		t.Fatalf("archive moved: %q %v", oid, err)
 	}
+	// Packed refs can contain bytes that JSON would silently replace, even
+	// on filesystems that forbid those bytes in loose ref names.
+	invalidRef := "refs/heads/forge-history-\xff"
+	if err := os.WriteFile(filepath.Join(st.CommonDir, "packed-refs"), []byte(tip+" "+invalidRef+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	if code := run([]string{"diff", "--repo-dir", dir, "--ref", invalidRef, "--json"}, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "UTF-8") {
+		t.Errorf("lossy ref: exit %d, stdout bytes %d, stderr %q", code, out.Len(), diag.String())
+	}
+
 	t.Setenv("GIT_DIR", dir)
 	runDiff(1, "--json")
 }

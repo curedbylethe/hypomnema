@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/curedbylethe/hypomnema/internal/archive"
 )
@@ -35,6 +36,9 @@ func (s *Store) LoadSnapshotPair(ctx context.Context, refOverride string, revisi
 	ref, tip, err := s.SelectArchiveRef(ctx, refOverride)
 	if err != nil {
 		return nil, err
+	}
+	if !utf8.ValidString(ref) {
+		return nil, fmt.Errorf("%w: selected archive ref is not valid UTF-8", ErrInvalidArchive)
 	}
 	if tip == "" {
 		return nil, fmt.Errorf("%w: archive ref %s not found", ErrInvalidArchive, ref)
