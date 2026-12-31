@@ -95,6 +95,30 @@ Single-archive status and the `status --all --json` inventory include an additiv
 - `unconfirmed[].path` resolves to an existing canonical record in the snapshot.
 - Bidirectional patch verification (`pulls/<N>/change.patch` bytes match `byte_length` and `sha256` on `provider.patch`).
 
+## Snapshot comparison report
+
+`git forge diff --json` writes one object to standard output. Report version `1` is independent of the archive format. The command stores nothing in the tree.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Integer report version |
+| `ref`, `provider`, `instance`, `repository_id` | Selected full Git ref and repository identity |
+| `from`, `to` | Endpoint objects in comparison order. Only `from` can be `null`, for the implicit empty baseline |
+| `summary` | Counts of `added`, `changed` and `missing` issues and pull requests after filtering. Each item counts once, including when only its discussion changed |
+| `items` | Issues followed by pull requests, sorted by number then native ID within each kind. An empty comparison returns `[]` |
+
+Each endpoint contains the full commit `oid`, run `mode`, `coverage` mapping family to mode, `unconfirmed` mapping retained record path to reason, and the `limitations` array. These describe the whole capture even when an item filter applies. A change to coverage or uncertainty alone leaves `items` empty.
+
+Each item has `kind` (`issue` or `pull_request`), string `id`, `number`, `title`, `state` and `change`. State is `open`, `closed` or `merged` (a PR with non-null `merged_at`). The values come from the second snapshot unless the item is missing. Both items and discussion records use `added` for presence only in the second snapshot, `missing` for presence only in the first, and `changed` for differences in matching records or their discussions.
+
+Optional fields appear only for observed differences.
+
+- `previous_number` and `previous_state` give the former values. `title_changed` and `body_changed` are true for edits. Body comparison distinguishes `null` from an empty string.
+- `labels_added` and `labels_removed` contain `{id, name}` objects sorted by string ID. `milestone` has `before` and `after`, each `null` or an `{id, name}` object using the milestone title. A rename alone leaves assignments unchanged.
+- `discussion` lists differing child records, sorted by `kind` (`issue_comment`, `review`, `review_comment`) then string `id`. Each has `kind`, `id` and `change`. Reviews include `state` and can include `previous_state` and `commit_changed`. Inline comments can include `anchor_changed` for changes to coordinates, commits, path, hunk or thread links. All three kinds can include `body_changed`.
+
+The report omits body text, hunks and patches. It compares stored values only. Timestamps, generated Markdown, unknown additive fields and capture metadata do not count as edits.
+
 ## Generated Markdown contract
 
 Canonical JSON remains the single machine-readable source of truth. Generated Markdown files (`README.md`, `issues/<N>/README.md`, `pulls/<N>/README.md`) render **complete, deterministic, safely escaped conversation transcripts** for offline reading:

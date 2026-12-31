@@ -330,11 +330,7 @@ func (s *Store) ListItems(ctx context.Context, refOverride string) ([]string, er
 	if oid == "" {
 		return nil, fmt.Errorf("%w: archive not initialized", ErrInvalidArchive)
 	}
-	files, err := s.ReadTreeBlobs(ctx, oid)
-	if err != nil {
-		return nil, err
-	}
-	snap, _, err := archive.ParseAndValidateTree(files)
+	snap, err := s.readSnapshot(ctx, oid)
 	if err != nil {
 		return nil, err
 	}
@@ -386,13 +382,15 @@ func (s *Store) LoadSnapshot(ctx context.Context, refOverride string) (ref strin
 	if oid == "" {
 		return ref, "", nil, nil
 	}
+	snap, err = s.readSnapshot(ctx, oid)
+	return ref, oid, snap, err
+}
+
+func (s *Store) readSnapshot(ctx context.Context, oid string) (*archive.Snapshot, error) {
 	files, err := s.ReadTreeBlobs(ctx, oid)
 	if err != nil {
-		return ref, oid, nil, err
+		return nil, err
 	}
-	snap, _, err = archive.ParseAndValidateTree(files)
-	if err != nil {
-		return ref, oid, nil, err
-	}
-	return ref, oid, snap, nil
+	snap, _, err := archive.ParseAndValidateTree(files)
+	return snap, err
 }
