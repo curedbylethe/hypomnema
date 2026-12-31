@@ -154,42 +154,54 @@ func (s *Store) VerifyAncestryChain(ctx context.Context, tipOID string) (rootOID
 }
 
 func (s *Store) verifyAncestryChain(ctx context.Context, tipOID string, allowNamedHead bool) (rootOID string, commitCount int, err error) {
-	out, err := s.run(ctx, nil, nil, "rev-list", "--parents", tipOID)
+	chain, err := s.archiveHistory(ctx, tipOID)
 	if err != nil {
-		return "", 0, classifyMissingOrError(err)
+		return "", 0, err
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 || lines[0] == "" {
-		return "", 0, fmt.Errorf("%w: empty commit history for %s", ErrUnrelatedBranch, tipOID)
-	}
-	commitCount = len(lines)
-	roots := 0
-	for _, line := range lines {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		oid := fields[0]
-		parents := fields[1:]
-		if len(parents) > 1 {
-			return "", 0, fmt.Errorf("%w: commit %s has %d parents (expected linear single-parent chain)", ErrUnrelatedBranch, oid, len(parents))
-		}
-		if len(parents) == 0 {
-			roots++
-			rootOID = oid
-		}
-	}
-	if roots != 1 {
-		return "", 0, fmt.Errorf("%w: expected exactly 1 orphan root, found %d", ErrUnrelatedBranch, roots)
-	}
-
+	rootOID = chain[len(chain)-1].oid
 	// Confirm both root and tip carry manifest.json with format_version 1.
 	for label, oid := range map[string]string{"root": rootOID, "tip": tipOID} {
 		if _, err := s.ReadManifest(ctx, oid); err != nil {
 			return "", 0, fmt.Errorf("%w: %s commit %s lacks valid manifest: %v", ErrUnrelatedBranch, label, oid, err)
 		}
 	}
+	if err := s.checkSourceAncestry(ctx, tipOID, allowNamedHead); err != nil {
+		return "", 0, err
+	}
+	return rootOID, len(chain), nil
+}
 
+type archiveCommit struct {
+	oid, tree string
+}
+
+// archiveHistory returns a single chain from the pinned tip to its orphan root.
+// Include each tree ID so equal trees can share a single validated snapshot.
+func (s *Store) archiveHistory(ctx context.Context, tipOID string) ([]archiveCommit, error) {
+	out, err := s.run(ctx, nil, nil, "rev-list", "--no-commit-header", "--format=%H %T %P", tipOID, "--")
+	if err != nil {
+		return nil, classifyMissingOrError(err)
+	}
+	var chain []archiveCommit
+	var next string
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || len(fields) > 3 || (len(chain) > 0 && fields[0] != next) {
+			return nil, fmt.Errorf("%w: expected a linear single-parent chain from %s", ErrUnrelatedBranch, tipOID)
+		}
+		chain = append(chain, archiveCommit{oid: fields[0], tree: fields[1]})
+		next = ""
+		if len(fields) == 3 {
+			next = fields[2]
+		}
+	}
+	if len(chain) == 0 || next != "" {
+		return nil, fmt.Errorf("%w: missing or incomplete commit history for %s", ErrUnrelatedBranch, tipOID)
+	}
+	return chain, nil
+}
+
+func (s *Store) checkSourceAncestry(ctx context.Context, tipOID string, allowNamedHead bool) error {
 	// Ensure archive history does not share ancestry with source HEAD (if HEAD resolves to a commit
 	// and is not itself the archive branch, which allows read-only Verify on archive-only checkouts).
 	headIsArchive := false
@@ -203,19 +215,19 @@ func (s *Store) verifyAncestryChain(ctx context.Context, tipOID string, allowNam
 	if !headIsArchive {
 		if headOID, err := s.resolveCommitOID(ctx, "HEAD"); err == nil && headOID != "" {
 			if headOID == tipOID {
-				return "", 0, fmt.Errorf("%w: archive tip equals source HEAD %s", ErrUnrelatedBranch, headOID)
+				return fmt.Errorf("%w: archive tip equals source HEAD %s", ErrUnrelatedBranch, headOID)
 			}
 			mbOut, mbErr := s.run(ctx, nil, nil, "merge-base", tipOID, headOID)
 			if mbErr == nil && strings.TrimSpace(string(mbOut)) != "" {
-				return "", 0, fmt.Errorf("%w: archive shares ancestry with source HEAD at %s", ErrUnrelatedBranch, strings.TrimSpace(string(mbOut)))
+				return fmt.Errorf("%w: archive shares ancestry with source HEAD at %s", ErrUnrelatedBranch, strings.TrimSpace(string(mbOut)))
 			}
 			var exitErr *exec.ExitError
 			if mbErr != nil && !(errors.As(mbErr, &exitErr) && exitErr.ExitCode() == 1) {
-				return "", 0, mbErr
+				return mbErr
 			}
 		}
 	}
-	return rootOID, commitCount, nil
+	return nil
 }
 
 func (s *Store) resolveCommitOID(ctx context.Context, rev string) (string, error) {
