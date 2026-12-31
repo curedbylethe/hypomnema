@@ -132,8 +132,7 @@ func (s *Store) archiveRevision(ctx context.Context, ref string, chain []archive
 	}
 
 	switch {
-	case base == ref, base == strings.TrimPrefix(ref, localStatusPrefix), base == strings.TrimPrefix(ref, trackingStatusPrefix):
-		base = chain[0].oid
+	// A hexadecimal short branch name must never shadow a commit ID.
 	case archiveOIDPattern.MatchString(base):
 		base = strings.ToLower(base)
 		if len(base) < len(chain[0].oid) {
@@ -147,6 +146,8 @@ func (s *Store) archiveRevision(ctx context.Context, ref string, chain []archive
 			}
 			base = matches[0]
 		}
+	case base == ref, base == strings.TrimPrefix(ref, localStatusPrefix), base == strings.TrimPrefix(ref, trackingStatusPrefix):
+		base = chain[0].oid
 	default:
 		return archiveCommit{}, fmt.Errorf("%w: invalid archive revision %q", ErrInvalidArchive, rev)
 	}

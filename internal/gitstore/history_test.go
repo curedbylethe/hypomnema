@@ -200,3 +200,18 @@ func TestLoadSnapshotPairRejectsInvalidSnapshots(t *testing.T) {
 		t.Fatalf("missing object: %v", err)
 	}
 }
+
+func TestArchiveRevisionHexBranchName(t *testing.T) {
+	st, git := historyRepo(t)
+	tree := historyTree(t, st, loadFixture(t, "v1_baseline"))
+	root := git("commit-tree", tree, "-m", "root")
+	tip := git("commit-tree", tree, "-p", root, "-m", "tip")
+	for _, name := range []string{root, root[:12]} {
+		ref := "refs/heads/" + name
+		git("update-ref", ref, tip)
+		pair, err := st.LoadSnapshotPair(t.Context(), ref, []string{name, ref})
+		if err != nil || pair.BeforeOID != root || pair.AfterOID != tip {
+			t.Errorf("hex branch %q shadowed commit: %+v, %v", name, pair, err)
+		}
+	}
+}

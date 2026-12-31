@@ -248,7 +248,7 @@ To choose two commits, pass them in the order you want to compare them. For exam
 git forge diff forge-history^ forge-history
 ```
 
-Both commits must belong to the selected archive. Use full commit IDs, unique prefixes of at least four hexadecimal digits, or the selected ref. You can shorten `refs/heads/forge-history` to `forge-history` and `refs/remotes/origin/forge-history` to `origin/forge-history`. Append `^` for one parent or `~N` for N generations. Use `--ref` with a full ref to select another history, for example `git forge diff --ref refs/heads/forge-history-mirror`. As with `inspect`, use `--repo-dir` to read another repository.
+Both commits must belong to the selected archive. Use full commit IDs, unique prefixes of at least four hexadecimal digits, or the selected ref. You can shorten `refs/heads/forge-history` to `forge-history` and `refs/remotes/origin/forge-history` to `origin/forge-history`. Hexadecimal operands of 4–64 digits select object IDs. Use the full ref for a branch with such a name. Append `^` for one parent or `~N` for N generations. Use `--ref` with a full ref to select another history, for example `git forge diff --ref refs/heads/forge-history-mirror`. As with `inspect`, use `--repo-dir` to read another repository.
 
 Choose either `--issue` or `--pr`. The number must match that kind in at least one snapshot. An unchanged item gives an empty result. Both empty and nonempty comparisons exit successfully. Invalid arguments, unreadable snapshots, incompatible histories and unknown items return a nonzero exit code and a diagnostic on standard error.
 
