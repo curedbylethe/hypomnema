@@ -111,3 +111,9 @@ Record the intended refs, repository identities, and tip OIDs outside the archiv
 - **Decision:** Document and exercise recovery that saves each intended full ref name, origin identity, and tip OID independently, creates per-selected-ref Git bundles, simulates lost or moved names in disposable repositories, and restores into fresh repositories by exact ref. Before fetching into a destination name, check both `git rev-parse --verify <ref>` and `git symbolic-ref -q <ref>` fail so a dangling symbolic ref cannot pass as absent. Compare restored tips and transcripts against the saved inventory; stop on mismatches and preserve conflicting destination copies rather than force-updating them.
 - **Alternatives considered:** Relying only on a multi-ref bundle and clone; trusting `rev-parse --verify` alone to prove a name unused; force-pushing or overwriting conflicts; treating one successful branch verification as proof for sibling archive histories.
 - **Consequences:** Operators can distinguish missing, moved, dangling symbolic, and conflicting refs, recover exact tips and transcripts, and keep conflicting copies for review. Recovery remains manual Git operations with the full reachable-history disclosure risk reviewed before publication.
+
+## D-20: Compare observations within one archive history
+
+Match items and discussion records by kind and native ID within the selected history. Display numbers can identify different records across archives. Reject inconsistent parent identities and use IDs for label and milestone assignments.
+
+Incremental scans can retain records they never revisited. A comparison of timestamps or Git paths would mix capture activity with discussion edits. Compare stored fields directly, keep coverage and unconfirmed paths separate, and describe absent records as missing. A pair of snapshots cannot establish the sequence of intervening events.

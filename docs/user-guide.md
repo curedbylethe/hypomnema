@@ -232,6 +232,28 @@ git forge inspect --ref refs/remotes/origin/forge-history list
 
 `inspect list` sorts issues numerically, followed by pull requests numerically.
 
+### Compare captures
+
+Run `git forge diff` to see what changed from the first parent to the selected archive tip. At the first capture, the comparison starts from an empty archive. An added issue may already have existed on GitHub for years.
+
+```sh
+git forge diff
+git forge diff --issue 17
+git forge diff --pr 42 --json
+```
+
+To choose two commits, pass them in the order you want to compare them. For example, on a local `forge-history` branch with at least two captures, this compares the previous capture with the latest one.
+
+```sh
+git forge diff forge-history^ forge-history
+```
+
+Both commits must belong to the selected archive. Use full commit IDs, unique prefixes of at least four hexadecimal digits, or the selected ref. You can shorten `refs/heads/forge-history` to `forge-history` and `refs/remotes/origin/forge-history` to `origin/forge-history`. Append `^` for one parent or `~N` for N generations. Use `--ref` with a full ref to select another history, for example `git forge diff --ref refs/heads/forge-history-mirror`. As with `inspect`, use `--repo-dir` to read another repository.
+
+Choose either `--issue` or `--pr`. The number must match that kind in at least one snapshot. An unchanged item gives an empty result. Both empty and nonempty comparisons exit successfully. Invalid arguments, unreadable snapshots, incompatible histories and unknown items return a nonzero exit code and a diagnostic on standard error.
+
+Read the coverage notes with the changes. Incremental captures can carry older comments and reviews forward. A missing record means only that the second snapshot lacks it. Edits between captures can go unseen. The [JSON report](archive-contract.md#snapshot-comparison-report) includes coverage and uncertainty for both captures. Treat titles and names as sensitive, untrusted text even after decoding JSON.
+
 ### Browse with plain Git
 
 ```sh

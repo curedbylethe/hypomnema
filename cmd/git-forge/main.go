@@ -110,6 +110,8 @@ func runWithConfig(args []string, cfg cliConfig, stdout, stderr io.Writer) int {
 		return cmdStatus(rest, stdout, stderr)
 	case "verify":
 		return cmdVerify(rest, stdout, stderr)
+	case "diff":
+		return cmdDiff(rest, stdout, stderr)
 	case "inspect":
 		return cmdInspect(rest, stdout, stderr)
 	case "snapshot":
@@ -141,6 +143,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  sync             Incrementally synchronize forge-history (--full for reconciliation)")
 	fmt.Fprintln(w, "  status           Show archive binding, freshness, coverage, uncertainty, hooks, and push risks")
 	fmt.Fprintln(w, "  verify           Verify object integrity, ancestry, schemas, records, and Markdown transcripts")
+	fmt.Fprintln(w, "  diff             Compare two archived snapshots offline")
 	fmt.Fprintln(w, "  inspect          Browse archived records offline (list | issue <N> | pr <N> | file <path>)")
 	fmt.Fprintln(w, "  snapshot import  Validate and publish a local snapshot fixture directory into forge-history")
 	fmt.Fprintln(w, "  version          Print version and archive format version")
@@ -216,6 +219,20 @@ func printCommandHelp(w io.Writer, cmd string) error {
 		fmt.Fprintln(w, "  --ref <ref>       Explicit archive ref to verify")
 		fmt.Fprintln(w, "  --json            Emit JSON report on stdout")
 		return nil
+	case "diff":
+		fmt.Fprintln(w, "usage: git forge diff [flags] [<commit> <commit>]")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Compare archived observations offline, from the first commit to the second.")
+		fmt.Fprintln(w, "Defaults to the selected tip's first parent and tip, or empty and the initial capture.")
+		fmt.Fprintln(w, "Use commit IDs or the selected ref, optionally followed by ^ or ~N.")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Flags:")
+		fmt.Fprintln(w, "  --repo-dir <dir>  Source Git repository directory (default \".\")")
+		fmt.Fprintln(w, "  --ref <ref>       Select a full archive ref for both commits")
+		fmt.Fprintln(w, "  --issue <N>       Show only issue N (mutually exclusive with --pr)")
+		fmt.Fprintln(w, "  --pr <N>          Show only pull request N")
+		fmt.Fprintln(w, "  --json            Emit a JSON report with snapshot coverage")
+		return nil
 	case "inspect":
 		fmt.Fprintln(w, "usage: git forge inspect [flags] <list | issue <N> | pr <N> | file <path>>")
 		fmt.Fprintln(w)
@@ -276,11 +293,14 @@ func rejectExtraArgs(cmd string, pos []string, stderr io.Writer) bool {
 	return true
 }
 
-func reorderInspectArgs(args []string) []string {
+func reorderReadArgs(args []string, extra ...string) []string {
 	var flags, pos []string
 	valueFlags := map[string]bool{
 		"--repo-dir": true, "-repo-dir": true,
 		"--ref": true, "-ref": true,
+	}
+	for _, name := range extra {
+		valueFlags["--"+name], valueFlags["-"+name] = true, true
 	}
 	boolFlags := map[string]bool{
 		"--json": true, "-json": true,
@@ -292,9 +312,8 @@ func reorderInspectArgs(args []string) []string {
 			pos = append(pos, args[i:]...)
 			break
 		}
-		if boolFlags[a] || strings.HasPrefix(a, "--json=") || strings.HasPrefix(a, "-json=") ||
-			strings.HasPrefix(a, "--repo-dir=") || strings.HasPrefix(a, "-repo-dir=") ||
-			strings.HasPrefix(a, "--ref=") || strings.HasPrefix(a, "-ref=") {
+		name, _, assigned := strings.Cut(a, "=")
+		if boolFlags[a] || assigned && (name == "--json" || name == "-json" || valueFlags[name]) {
 			flags = append(flags, a)
 			continue
 		}
@@ -1205,7 +1224,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	repoDir := fs.String("repo-dir", ".", "Source Git repository directory")
 	ref := fs.String("ref", "", "Optional explicit archive ref to inspect")
 	asJSON := fs.Bool("json", false, "Emit canonical JSON record instead of Markdown transcript")
-	if done, code := parseCommandFlags(fs, reorderInspectArgs(args), "inspect", stdout, stderr); done {
+	if done, code := parseCommandFlags(fs, reorderReadArgs(args), "inspect", stdout, stderr); done {
 		return code
 	}
 	pos := fs.Args()

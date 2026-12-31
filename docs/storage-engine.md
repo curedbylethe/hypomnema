@@ -82,6 +82,12 @@ Hypomnema does not repair markers, change Jujutsu configuration, install hooks, 
 
 Both commands read local Git data. Tracking tips may be stale. The last capture window measures archive freshness at the selected tip. Live remote freshness is unknown. Use `git forge verify --ref <full-ref>` for archive integrity checks.
 
+## Offline snapshot comparison
+
+`git forge diff` pins the same local or cached tracking ref as `inspect`. An explicit `--ref` must name a direct ref. The reader walks the linear archive history and checks the root commit for hidden parents at a shallow boundary. It resolves both operands within that chain before reading the snapshots. It rejects unrelated commits and checks the provider, instance and repository ID against the root and tip manifests.
+
+Each distinct endpoint tree uses one recursive `ls-tree` and one `cat-file --batch`. The reader validates the complete tree, including canonical JSON, schemas, record relationships and transcripts, before applying item filters. Use `verify` to check repository integrity and object availability beyond the endpoints.
+
 ## Offline verification
 
 Use `git forge verify --ref <full-ref>` from an archive-only checkout of a named branch. Verification still checks the full selected archive tree.

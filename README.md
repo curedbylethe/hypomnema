@@ -58,6 +58,8 @@ Each branch keeps its own GitHub repository ID and capture history. The verify c
 
 Use `git forge status --all` to inventory archive refs before moving them. Use `git forge status --ref <full-ref>` to check a single archive. Tracking refs show cached Git state. Status validates manifest metadata. The inventory includes the last capture window and coverage for each readable tip. Follow the [migration and offline recovery procedure](docs/user-guide.md#migration-and-offline-recovery) to transfer and verify every intended history.
 
+Run `git forge diff` after a sync to compare the latest two captures offline. Use `git forge diff --pr 42` to focus on one discussion or `git forge diff --json` for automation. See [compare captures](docs/user-guide.md#compare-captures) for revision selection and coverage limits.
+
 Use `git forge inspect list` to find items offline, then `git forge inspect issue <number>` or `git forge inspect pr <number>` to read one. You can also [browse and search with plain Git](docs/user-guide.md#5-offline-inspection-and-independent-discovery).
 
 Hypomnema supports GitHub.com and archives the discussion and review data visible to your account. See [coverage and limitations](docs/github-sync.md#remaining-limitations) and [how to share an archive intentionally](docs/user-guide.md#7-disclosure-intentional-publication-and-clone-portability).
